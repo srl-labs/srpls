@@ -8,7 +8,16 @@ import (
 	"github.com/srl-labs/srpls/utils"
 )
 
-var braceOpenRe = regexp.MustCompile(`(?m)\{\s*$`)
+var (
+	braceOpenRe = regexp.MustCompile(`(?m)\{\s*$`)
+	exitRe      = regexp.MustCompile(`(?m)^\s*exit(\s+all)?\s*$`)
+)
+
+// isClassic: classic blocks always close with `exit`; MD-CLI never uses it and opens blocks with `{`.
+// `info flat` output without a leading `/` has neither, so it is not classic.
+func isClassic(content string) bool {
+	return exitRe.MatchString(content) && !braceOpenRe.MatchString(content)
+}
 
 // parseClassic parses SR OS classic CLI config, where blocks are scoped by
 // indentation and closed by `exit`. Blocks missing their `exit` are closed

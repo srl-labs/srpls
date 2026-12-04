@@ -47,8 +47,7 @@ func (d *DefaultLanguage) DetectFormat(content string) ConfigFormat {
 		if strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "set /") {
 			return FormatFlat
 		}
-		// ponytail: no line ending in '{' means classic; a brace-less MD-CLI snippet is misread as classic
-		if d.ClassicCLI && !braceOpenRe.MatchString(content) {
+		if d.ClassicCLI && isClassic(content) {
 			return FormatClassic
 		}
 		return FormatBrace

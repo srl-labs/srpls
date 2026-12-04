@@ -38,6 +38,9 @@ exit all`
 	if f := d.DetectFormat(content); f != FormatClassic {
 		t.Fatalf("format = %v, want classic", f)
 	}
+	if f := d.DetectFormat("configure card 1 card-type iom-1\nconfigure { lag \"lag-1\" port 1/1/c3/1 }"); f == FormatClassic {
+		t.Fatal("`info flat` output detected as classic")
+	}
 	if f := d.DetectFormat("configure {\n    system {\n    }\n}"); f != FormatBrace {
 		t.Fatalf("brace doc detected as %v", f)
 	}
