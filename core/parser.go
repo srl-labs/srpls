@@ -47,6 +47,10 @@ func (d *DefaultLanguage) DetectFormat(content string) ConfigFormat {
 		if strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "set /") {
 			return FormatFlat
 		}
+		// ponytail: no line ending in '{' means classic; a brace-less MD-CLI snippet is misread as classic
+		if d.ClassicCLI && !braceOpenRe.MatchString(content) {
+			return FormatClassic
+		}
 		return FormatBrace
 	}
 	return FormatFlat
@@ -263,8 +267,12 @@ func (d *DefaultLanguage) ParseFlatDocument(content string) map[int]ParsedLine {
 }
 
 func (d *DefaultLanguage) ParseDocument(content string) map[int]ParsedLine {
-	if d.DetectFormat(content) == FormatFlat {
+	switch d.DetectFormat(content) {
+	case FormatFlat:
 		return d.ParseFlatDocument(content)
+	case FormatClassic:
+		_, parsed := d.parseClassic(content)
+		return parsed
 	}
 	return d.ParseBraceDocument(content)
 }
@@ -275,7 +283,7 @@ func (d *DefaultLanguage) ParseDocumentWithModel(content string, ym *yang.Model)
 	if d.DetectFormat(content) == FormatFlat {
 		return d.ParseFlatDocumentWithModel(content, ym)
 	}
-	return d.ParseBraceDocument(content)
+	return d.ParseDocument(content)
 }
 
 // ParseFlatDocumentWithModel parses flat-format config using the YANG model
@@ -895,6 +903,10 @@ type leafEntry struct {
 }
 
 func (d *DefaultLanguage) buildBlockTree(content string) []*blockRange {
+	if d.DetectFormat(content) == FormatClassic {
+		roots, _ := d.parseClassic(content)
+		return roots
+	}
 	lines := strings.Split(content, "\n")
 	var roots []*blockRange
 	var stack []*blockRange
@@ -1139,7 +1151,8 @@ func (d *DefaultLanguage) commentFoldingRanges(content string) []protocol.Foldin
 }
 
 func (d *DefaultLanguage) FormatDocument(content string, options protocol.FormattingOptions) []protocol.TextEdit {
-	if d.DetectFormat(content) == FormatFlat {
+	switch d.DetectFormat(content) {
+	case FormatFlat, FormatClassic:
 		return flatFormat(content)
 	}
 	return d.braceFormat(content, options)

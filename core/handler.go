@@ -26,11 +26,12 @@ func detectPlatform(content string, l Language) string {
 	return ""
 }
 
+func formatName(f ConfigFormat) string {
+	return [...]string{"brace", "flat", "classic"}[f]
+}
+
 func notifyFormat(ctx *glsp.Context, uri, content string, l Language) {
-	formatStr := "flat"
-	if l.DetectFormat(content) == FormatBrace {
-		formatStr = "brace"
-	}
+	formatStr := formatName(l.DetectFormat(content))
 	ctx.Notify("srpls/formatDetected", map[string]string{
 		"uri":    uri,
 		"format": formatStr,
@@ -63,6 +64,14 @@ func detectAndHandleVersion(ctx *glsp.Context, uri, content string, l Language) 
 	platform := detectPlatform(content, l)
 
 	format := l.DetectFormat(content)
+
+	// Classic CLI has no YANG model: don't load one, and don't send modelsNotFound (which makes the client download).
+	if format == FormatClassic {
+		delete(DocumentVersions, uri)
+		notifyVersion(ctx, uri, version, platform, format, false)
+		scheduler.schedule(ctx, uri, content, l, version) // clears any stale diagnostics
+		return
+	}
 
 	if DocumentVersions[uri] == version {
 		scheduler.schedule(ctx, uri, content, l, version)
@@ -106,10 +115,7 @@ func detectAndHandleVersion(ctx *glsp.Context, uri, content string, l Language) 
 }
 
 func notifyVersion(ctx *glsp.Context, uri, version, platform string, format ConfigFormat, modelsLoaded bool, loadedVersion ...string) {
-	formatStr := "brace"
-	if format == FormatFlat {
-		formatStr = "flat"
-	}
+	formatStr := formatName(format)
 	params := map[string]any{
 		"uri":          uri,
 		"version":      version,

@@ -85,7 +85,7 @@ func validateDocument(ctx context.Context, content string, n Language, ym *yang.
 		}
 	}
 
-	if ym == nil {
+	if ym == nil || n.DetectFormat(content) == FormatClassic {
 		return diagnostics
 	}
 

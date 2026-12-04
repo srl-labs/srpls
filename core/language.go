@@ -37,6 +37,7 @@ type ConfigFormat int
 const (
 	FormatBrace ConfigFormat = iota
 	FormatFlat
+	FormatClassic // SR OS classic CLI: parsed for structure only, no YANG
 )
 
 // CompletionContext carries the parsed cursor context for completions.
@@ -141,6 +142,7 @@ type DefaultLanguage struct {
 	DefaultVersion    string // fallback version when we can't extract with versionpattern from the doc
 	Hints             map[string][]string
 	QuoteListKeys     bool // whether string list keys should be quoted (e.g. false for SR Linux)
+	ClassicCLI        bool // whether brace-less documents are SR OS classic CLI
 
 	// Owner points back to the embedding Language so DefaultLanguage methods
 	// can check interfaces implemented on the outer type (e.g. HintValidator).

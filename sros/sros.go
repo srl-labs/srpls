@@ -67,6 +67,7 @@ func init() {
 			},
 			LangSkipDirs:  map[string]bool{"nokia-submodule": true},
 			QuoteListKeys: true,
+			ClassicCLI:    true,
 		},
 	})
 }

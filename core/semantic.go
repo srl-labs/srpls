@@ -34,6 +34,9 @@ var SemanticTokenTypes = []string{
 func TextDocumentSemanticTokensFull(_ *glsp.Context, params *protocol.SemanticTokensParams) (*protocol.SemanticTokens, error) {
 	empty := &protocol.SemanticTokens{Data: []uint32{}}
 	doc := NewDocumentContext(params.TextDocument.URI)
+	if doc != nil && doc.Lang.DetectFormat(doc.Content) == FormatClassic {
+		return &protocol.SemanticTokens{Data: encodeClassic(doc.Lang, doc.Content)}, nil
+	}
 	if doc == nil || doc.Model == nil {
 		return empty, nil
 	}

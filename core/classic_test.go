@@ -1,0 +1,78 @@
+package core
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	goyang "github.com/openconfig/goyang/pkg/yang"
+	"github.com/srl-labs/srpls/yang"
+)
+
+func TestParseClassic(t *testing.T) {
+	d := &DefaultLanguage{CommentPrefixes: []string{"#"}, ClassicCLI: true}
+	content := `# TiMOS-B-26.7.R1
+exit all
+configure
+#--------------------------------------------------
+echo "System Configuration"
+#--------------------------------------------------
+    system
+        name "sr1"
+        snmp
+            packet-size 9216
+        exit
+    exit
+    log
+    exit
+    router Base
+        interface "lo1"
+            description "test {brace} desc"
+            no shutdown
+        interface "system"
+            no shutdown
+        exit
+    exit
+exit all`
+
+	if f := d.DetectFormat(content); f != FormatClassic {
+		t.Fatalf("format = %v, want classic", f)
+	}
+	if f := d.DetectFormat("configure {\n    system {\n    }\n}"); f != FormatBrace {
+		t.Fatalf("brace doc detected as %v", f)
+	}
+
+	roots, parsed := d.parseClassic(content)
+	if len(roots) != 1 || roots[0].name != "configure" || roots[0].endLine != 22 {
+		t.Fatalf("root = %+v", roots[0])
+	}
+	cfg := roots[0].children
+	if len(cfg) != 3 || cfg[1].name != "log" || cfg[1].endLine != 13 {
+		t.Fatalf("configure children wrong: %d, log=%+v", len(cfg), cfg[1])
+	}
+	ifs := cfg[2].children
+	if len(ifs) != 2 || ifs[0].endLine != 17 || ifs[1].endLine != 20 {
+		t.Fatalf("interfaces = %+v %+v", ifs[0], ifs[1])
+	}
+
+	want := map[int]string{
+		7:  `configure system name`,
+		9:  `configure system snmp packet-size`,
+		16: `configure router Base interface "lo1" description`,
+		19: `configure router Base interface "system" no`,
+	}
+	for line, path := range want {
+		if got := strings.Join(parsed[line].PathTokens, " "); got != path {
+			t.Errorf("line %d path = %q, want %q", line, got, path)
+		}
+	}
+	if v := parsed[16].LeafValue; v != `"test {brace} desc"` {
+		t.Errorf("leaf value = %q", v)
+	}
+
+	// An empty model flags every path as unknown unless classic skips YANG validation.
+	ym := &yang.Model{Root: map[string]*goyang.Entry{}}
+	if diags := validateDocument(context.Background(), content, d, ym); len(diags) != 0 {
+		t.Errorf("classic doc got YANG diagnostics: %v", diags[0].Message)
+	}
+}
