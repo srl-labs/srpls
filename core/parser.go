@@ -39,7 +39,7 @@ func TokenizeLine(s string) []string {
 }
 
 func (d *DefaultLanguage) DetectFormat(content string) ConfigFormat {
-	for _, line := range strings.Split(content, "\n") {
+	for line := range strings.Lines(content) { // lazily: only up to the first significant line
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || d.IsComment(trimmed) {
 			continue

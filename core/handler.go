@@ -15,6 +15,7 @@ var documentLangs = make(map[string]Language)
 
 var DocumentVersions = make(map[string]string)
 var documentPlatforms = make(map[string]string)
+var classicNotified = make(map[string]string) // last "version platform" sent for a classic document
 
 func detectPlatform(content string, l Language) string {
 	type platformDetector interface {
@@ -57,19 +58,23 @@ func detectAndHandleVersion(ctx *glsp.Context, uri, content string, l Language) 
 			}
 		}
 	}
-	if version == "" {
-		return
-	}
-
 	platform := detectPlatform(content, l)
-
 	format := l.DetectFormat(content)
 
-	// Classic CLI has no YANG model: don't load one, and don't send modelsNotFound (which makes the client download).
+	// Classic CLI has no YANG model, so it needs no version: don't load a model, and don't send
+	// modelsNotFound (which makes the client download). Notify only on change, not per keystroke.
 	if format == FormatClassic {
 		delete(DocumentVersions, uri)
-		notifyVersion(ctx, uri, version, platform, format, false)
+		if classicNotified[uri] != version+" "+platform {
+			classicNotified[uri] = version + " " + platform
+			notifyVersion(ctx, uri, version, platform, format, false)
+		}
 		scheduler.schedule(ctx, uri, content, l, version) // clears any stale diagnostics
+		return
+	}
+	delete(classicNotified, uri) // back to brace/flat: a later switch to classic notifies again
+
+	if version == "" {
 		return
 	}
 
@@ -174,6 +179,7 @@ func TextDocumentDidClose(ctx *glsp.Context, params *protocol.DidCloseTextDocume
 	delete(documentLangs, uri)
 	delete(DocumentVersions, uri)
 	delete(documentPlatforms, uri)
+	delete(classicNotified, uri)
 	ctx.Notify(protocol.ServerTextDocumentPublishDiagnostics, protocol.PublishDiagnosticsParams{
 		URI:         uri,
 		Diagnostics: []protocol.Diagnostic{},

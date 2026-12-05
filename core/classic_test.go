@@ -3,10 +3,12 @@ package core
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 
 	goyang "github.com/openconfig/goyang/pkg/yang"
 	"github.com/srl-labs/srpls/yang"
+	"github.com/tliron/glsp"
 )
 
 func TestParseClassic(t *testing.T) {
@@ -77,5 +79,39 @@ exit all`
 	ym := &yang.Model{Root: map[string]*goyang.Entry{}}
 	if diags := validateDocument(context.Background(), content, d, ym); len(diags) != 0 {
 		t.Errorf("classic doc got YANG diagnostics: %v", diags[0].Message)
+	}
+}
+
+type noVersion struct{ *DefaultLanguage }
+
+func (noVersion) DetectVersion(string) string { return "" }
+
+// Classic needs no version: it is handled even when none resolves, and versionDetected
+// goes out once per change, not on every keystroke.
+func TestClassicVersionNotify(t *testing.T) {
+	l := noVersion{&DefaultLanguage{CommentPrefixes: []string{"#"}, ClassicCLI: true}}
+	var mu sync.Mutex
+	var formats []any
+	ctx := &glsp.Context{Notify: func(method string, params any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if method == "srpls/versionDetected" {
+			formats = append(formats, params.(map[string]any)["format"])
+		}
+	}}
+	const uri = "file:///c.cfg"
+	DocumentVersions[uri] = "stale"
+	defer delete(classicNotified, uri)
+	for _, c := range []string{"configure\n    system\n    exit\nexit all", "configure\n    port 1/1/1\n    exit\nexit all"} {
+		detectAndHandleVersion(ctx, uri, c, l)
+	}
+	scheduler.cancel(uri)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(formats) != 1 || formats[0] != "classic" {
+		t.Errorf("versionDetected formats = %v, want [classic]", formats)
+	}
+	if _, ok := DocumentVersions[uri]; ok {
+		t.Error("stale DocumentVersions entry kept")
 	}
 }

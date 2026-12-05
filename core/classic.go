@@ -1,22 +1,25 @@
 package core
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/srl-labs/srpls/utils"
 )
 
-var (
-	braceOpenRe = regexp.MustCompile(`(?m)\{\s*$`)
-	exitRe      = regexp.MustCompile(`(?m)^\s*exit(\s+all)?\s*$`)
-)
-
 // isClassic: classic blocks always close with `exit`; MD-CLI never uses it and opens blocks with `{`.
 // `info flat` output without a leading `/` has neither, so it is not classic.
+// Stops at the first `{` block, so a brace document costs only its first lines.
 func isClassic(content string) bool {
-	return exitRe.MatchString(content) && !braceOpenRe.MatchString(content)
+	exit := false
+	for line := range strings.Lines(content) {
+		t := strings.TrimSpace(line)
+		if strings.HasSuffix(t, "{") {
+			return false
+		}
+		exit = exit || t == "exit" || (strings.HasPrefix(t, "exit") && slices.Equal(strings.Fields(t), []string{"exit", "all"}))
+	}
+	return exit
 }
 
 // parseClassic parses SR OS classic CLI config, where blocks are scoped by

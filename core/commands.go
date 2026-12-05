@@ -156,6 +156,7 @@ func handleReloadVersion(ctx *glsp.Context, args []any) (any, error) {
 	}
 
 	delete(DocumentVersions, uri)
+	delete(classicNotified, uri)
 
 	content := documentStore[uri]
 	if content != "" {
