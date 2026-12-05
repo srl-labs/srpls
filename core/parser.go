@@ -39,13 +39,16 @@ func TokenizeLine(s string) []string {
 }
 
 func (d *DefaultLanguage) DetectFormat(content string) ConfigFormat {
-	for _, line := range strings.Split(content, "\n") {
+	for line := range strings.Lines(content) { // lazily: only up to the first significant line
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || d.IsComment(trimmed) {
 			continue
 		}
 		if strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "set /") {
 			return FormatFlat
+		}
+		if d.ClassicCLI && d.isClassic(content) {
+			return FormatClassic
 		}
 		return FormatBrace
 	}
@@ -263,8 +266,12 @@ func (d *DefaultLanguage) ParseFlatDocument(content string) map[int]ParsedLine {
 }
 
 func (d *DefaultLanguage) ParseDocument(content string) map[int]ParsedLine {
-	if d.DetectFormat(content) == FormatFlat {
+	switch d.DetectFormat(content) {
+	case FormatFlat:
 		return d.ParseFlatDocument(content)
+	case FormatClassic:
+		_, parsed := d.parseClassic(content)
+		return parsed
 	}
 	return d.ParseBraceDocument(content)
 }
@@ -275,7 +282,7 @@ func (d *DefaultLanguage) ParseDocumentWithModel(content string, ym *yang.Model)
 	if d.DetectFormat(content) == FormatFlat {
 		return d.ParseFlatDocumentWithModel(content, ym)
 	}
-	return d.ParseBraceDocument(content)
+	return d.ParseDocument(content)
 }
 
 // ParseFlatDocumentWithModel parses flat-format config using the YANG model
@@ -895,6 +902,10 @@ type leafEntry struct {
 }
 
 func (d *DefaultLanguage) buildBlockTree(content string) []*blockRange {
+	if d.DetectFormat(content) == FormatClassic {
+		roots, _ := d.parseClassic(content)
+		return roots
+	}
 	lines := strings.Split(content, "\n")
 	var roots []*blockRange
 	var stack []*blockRange
@@ -1139,7 +1150,8 @@ func (d *DefaultLanguage) commentFoldingRanges(content string) []protocol.Foldin
 }
 
 func (d *DefaultLanguage) FormatDocument(content string, options protocol.FormattingOptions) []protocol.TextEdit {
-	if d.DetectFormat(content) == FormatFlat {
+	switch d.DetectFormat(content) {
+	case FormatFlat, FormatClassic:
 		return flatFormat(content)
 	}
 	return d.braceFormat(content, options)

@@ -15,6 +15,7 @@ var documentLangs = make(map[string]Language)
 
 var DocumentVersions = make(map[string]string)
 var documentPlatforms = make(map[string]string)
+var classicNotified = make(map[string]string) // last "version platform" sent for a classic document
 
 func detectPlatform(content string, l Language) string {
 	type platformDetector interface {
@@ -26,11 +27,12 @@ func detectPlatform(content string, l Language) string {
 	return ""
 }
 
+func formatName(f ConfigFormat) string {
+	return [...]string{"brace", "flat", "classic"}[f]
+}
+
 func notifyFormat(ctx *glsp.Context, uri, content string, l Language) {
-	formatStr := "flat"
-	if l.DetectFormat(content) == FormatBrace {
-		formatStr = "brace"
-	}
+	formatStr := formatName(l.DetectFormat(content))
 	ctx.Notify("srpls/formatDetected", map[string]string{
 		"uri":    uri,
 		"format": formatStr,
@@ -56,13 +58,25 @@ func detectAndHandleVersion(ctx *glsp.Context, uri, content string, l Language) 
 			}
 		}
 	}
+	platform := detectPlatform(content, l)
+	format := l.DetectFormat(content)
+
+	// Classic CLI has no YANG model, so it needs no version: don't load a model, and don't send
+	// modelsNotFound (which makes the client download). Notify only on change, not per keystroke.
+	if format == FormatClassic {
+		delete(DocumentVersions, uri)
+		if classicNotified[uri] != version+" "+platform {
+			classicNotified[uri] = version + " " + platform
+			notifyVersion(ctx, uri, version, platform, format, false)
+		}
+		scheduler.schedule(ctx, uri, content, l, version) // clears any stale diagnostics
+		return
+	}
+	delete(classicNotified, uri) // back to brace/flat: a later switch to classic notifies again
+
 	if version == "" {
 		return
 	}
-
-	platform := detectPlatform(content, l)
-
-	format := l.DetectFormat(content)
 
 	if DocumentVersions[uri] == version {
 		scheduler.schedule(ctx, uri, content, l, version)
@@ -106,10 +120,7 @@ func detectAndHandleVersion(ctx *glsp.Context, uri, content string, l Language) 
 }
 
 func notifyVersion(ctx *glsp.Context, uri, version, platform string, format ConfigFormat, modelsLoaded bool, loadedVersion ...string) {
-	formatStr := "brace"
-	if format == FormatFlat {
-		formatStr = "flat"
-	}
+	formatStr := formatName(format)
 	params := map[string]any{
 		"uri":          uri,
 		"version":      version,
@@ -168,6 +179,7 @@ func TextDocumentDidClose(ctx *glsp.Context, params *protocol.DidCloseTextDocume
 	delete(documentLangs, uri)
 	delete(DocumentVersions, uri)
 	delete(documentPlatforms, uri)
+	delete(classicNotified, uri)
 	ctx.Notify(protocol.ServerTextDocumentPublishDiagnostics, protocol.PublishDiagnosticsParams{
 		URI:         uri,
 		Diagnostics: []protocol.Diagnostic{},

@@ -38,6 +38,24 @@ const CommandGotoPath = "srpls.gotoPath"
 // CommandDocumentPaths returns all unique paths in the document with their line numbers.
 const CommandDocumentPaths = "srpls.documentPaths"
 
+// CommandInventory returns a tree of hardware, ports, services and interfaces in the document.
+const CommandInventory = "srpls.inventory"
+
+// InventoryNode is one item in the inventory tree; Line is -1 for group headings.
+type InventoryNode struct {
+	Label    string            `json:"label"`
+	Detail   string            `json:"detail,omitempty"`
+	Kind     string            `json:"kind,omitempty"`  // object keyword (port, sap, ...) for icons
+	State    string            `json:"state,omitempty"` // "up" or "down" when admin state is known
+	Attrs    map[string]string `json:"attrs,omitempty"` // id plus selected leaves (description, address, ...) for tooltips
+	Line     int               `json:"line"`
+	Children []*InventoryNode  `json:"children,omitempty"`
+}
+
+type InventoryProvider interface {
+	Inventory(content string) []*InventoryNode
+}
+
 // Converter is implemented by languages that support format conversion.
 type Converter interface {
 	Flatten(content string) string
@@ -70,6 +88,20 @@ func WorkspaceExecuteCommand(ctx *glsp.Context, params *protocol.ExecuteCommandP
 		return handleGotoPath(params.Arguments)
 	case CommandDocumentPaths:
 		return handleDocumentPaths(params.Arguments)
+	case CommandInventory:
+		if len(params.Arguments) < 2 {
+			return nil, fmt.Errorf("inventory requires [uri, content]")
+		}
+		uri, _ := params.Arguments[0].(string)
+		content, _ := params.Arguments[1].(string)
+		l := documentLangs[uri]
+		if langID, _ := params.Arguments[len(params.Arguments)-1].(string); l == nil && len(params.Arguments) > 2 {
+			l = GetLanguage(langID) // the request can arrive before didOpen registers the document
+		}
+		if ip, ok := l.(InventoryProvider); ok {
+			return ip.Inventory(content), nil
+		}
+		return nil, nil
 	}
 	return nil, fmt.Errorf("unknown command: %s", params.Command)
 }
@@ -124,6 +156,7 @@ func handleReloadVersion(ctx *glsp.Context, args []any) (any, error) {
 	}
 
 	delete(DocumentVersions, uri)
+	delete(classicNotified, uri)
 
 	content := documentStore[uri]
 	if content != "" {
