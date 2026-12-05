@@ -261,6 +261,10 @@ func TestInventoryServices(t *testing.T) {
                 vpls "rvpls"
                 exit
             exit
+            interface "irb2" create
+                vpls "rvpls"
+                exit
+            exit
             bgp-ipvpn
                 segment-routing-v6 bgp 1
                     no shutdown
@@ -351,6 +355,10 @@ exit all`
                 vpls "rvpls" {
                 }
             }
+            interface "irb2" {
+                vpls "rvpls" {
+                }
+            }
         }
         vprn "m" {
             admin-state disable
@@ -387,6 +395,7 @@ exit all`
     configure service vprn "l3" service-id 100
     configure service vprn "l3" bgp-ipvpn segment-routing-v6 1 admin-state enable
     configure { service vprn "l3" interface "irb" vpls "rvpls" }
+    configure { service vprn "l3" interface "irb2" vpls "rvpls" }
     configure service vprn "m" admin-state disable
     configure service vprn "m" service-id 102
     configure service vprn "m" bgp-ipvpn mpls admin-state enable`
@@ -406,6 +415,8 @@ Services
       Interfaces
         irb [up]
           VPLS 150: rvpls [up] (R-VPLS)
+        irb2 [up]
+          VPLS 150: rvpls [up] (R-VPLS)
     102: m [down] (IPVPN-MPLS)
   VPLS
     150: rvpls [up] (R-VPLS)
@@ -418,9 +429,17 @@ Services
 `
 	for name, cfg := range map[string]string{"classic": classic, "brace": brace, "flat": flat} {
 		var b strings.Builder
-		render(s.Inventory(cfg), 0, &b)
+		inv := s.Inventory(cfg)
+		render(inv, 0, &b)
 		if got := b.String(); got != want {
 			t.Errorf("%s:\n%s\nwant:\n%s", name, got, want)
+		}
+		vprn := inv[2].Children[0].Children[0]          // Services › VPRN › 100: l3
+		vpls := inv[2].Children[1].Children[0]          // Services › VPLS › 150: rvpls
+		for _, irb := range vprn.Children[0].Children { // Interfaces › irb, irb2
+			if l := irb.Children[0].Line; l != vpls.Line {
+				t.Errorf("%s: %s binding line = %d, want VPLS line %d", name, irb.Label, l, vpls.Line)
+			}
 		}
 	}
 }

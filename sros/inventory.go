@@ -318,8 +318,9 @@ func (s *SROS) Inventory(content string) []*core.InventoryNode {
 		}
 	}
 	for _, r := range rvpls {
-		for _, s := range inv.seen {
-			if s.Kind == "vpls" && s != r && (s.Attrs["id"] == r.Attrs["id"] || s.Attrs["name"] == r.Attrs["id"]) {
+		// Only the services themselves (top-level, in config order), never another binding.
+		for _, s := range inv.group("Services").Children {
+			if s.Kind == "vpls" && (s.Attrs["id"] == r.Attrs["id"] || s.Attrs["name"] == r.Attrs["id"]) {
 				r.State, r.Line, r.Attrs = s.State, s.Line, s.Attrs // classic binds by name, the service is keyed by id
 				break
 			}
