@@ -10,14 +10,18 @@ import (
 // isClassic: classic blocks always close with `exit`; MD-CLI never uses it and opens blocks with `{`.
 // `info flat` output without a leading `/` has neither, so it is not classic.
 // Stops at the first `{` block, so a brace document costs only its first lines.
-func isClassic(content string) bool {
+// Comments and `echo` lines are skipped, as parseClassic does.
+func (d *DefaultLanguage) isClassic(content string) bool {
 	exit := false
 	for line := range strings.Lines(content) {
 		t := strings.TrimSpace(line)
+		if d.IsComment(t) || strings.HasPrefix(t, "echo ") {
+			continue
+		}
 		if strings.HasSuffix(t, "{") {
 			return false
 		}
-		exit = exit || t == "exit" || (strings.HasPrefix(t, "exit") && slices.Equal(strings.Fields(t), []string{"exit", "all"}))
+		exit = exit || t == "exit" || t == "exit all"
 	}
 	return exit
 }

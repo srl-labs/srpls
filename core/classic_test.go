@@ -115,3 +115,12 @@ func TestClassicVersionNotify(t *testing.T) {
 		t.Error("stale DocumentVersions entry kept")
 	}
 }
+
+// A comment or echo ending in `{` doesn't make a classic config brace.
+func TestDetectClassicCommentBrace(t *testing.T) {
+	d := &DefaultLanguage{CommentPrefixes: []string{"#"}, ClassicCLI: true}
+	content := "# TiMOS-B-26.7.R1\n#--- section {\nconfigure\n    echo \"System {\"\n    system\n    exit\nexit all\n"
+	if f := d.DetectFormat(content); f != FormatClassic {
+		t.Errorf("format = %v, want classic", f)
+	}
+}

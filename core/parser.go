@@ -47,7 +47,7 @@ func (d *DefaultLanguage) DetectFormat(content string) ConfigFormat {
 		if strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "set /") {
 			return FormatFlat
 		}
-		if d.ClassicCLI && isClassic(content) {
+		if d.ClassicCLI && d.isClassic(content) {
 			return FormatClassic
 		}
 		return FormatBrace
