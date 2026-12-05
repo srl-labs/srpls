@@ -268,6 +268,14 @@ func TestInventoryServices(t *testing.T) {
             exit
             no shutdown
         exit
+        vprn 102 name "m" customer 1 create
+            bgp-ipvpn
+                mpls
+                    no shutdown
+                exit
+            exit
+            shutdown
+        exit
     exit
     mirror
         mirror-dest 700 name "m" create
@@ -344,6 +352,15 @@ exit all`
                 }
             }
         }
+        vprn "m" {
+            admin-state disable
+            service-id 102
+            bgp-ipvpn {
+                mpls {
+                    admin-state enable
+                }
+            }
+        }
     }
 }`
 
@@ -369,7 +386,10 @@ exit all`
     configure service vprn "l3" admin-state enable
     configure service vprn "l3" service-id 100
     configure service vprn "l3" bgp-ipvpn segment-routing-v6 1 admin-state enable
-    configure { service vprn "l3" interface "irb" vpls "rvpls" }`
+    configure { service vprn "l3" interface "irb" vpls "rvpls" }
+    configure service vprn "m" admin-state disable
+    configure service vprn "m" service-id 102
+    configure service vprn "m" bgp-ipvpn mpls admin-state enable`
 
 	want := `Routing Instances
   Base
@@ -386,6 +406,7 @@ Services
       Interfaces
         irb [up]
           VPLS 150: rvpls [up] (R-VPLS)
+    102: m [down] (IPVPN-MPLS)
   VPLS
     150: rvpls [up] (R-VPLS)
     300: bv [up] (B-VPLS)

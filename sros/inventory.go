@@ -281,10 +281,8 @@ func (s *SROS) Inventory(content string) []*core.InventoryNode {
 				case t == "create":
 					i++
 					continue
-				case t == "mpls" || t == "gre": // classic `sdp 10 mpls create`
-					if parent.Kind == "sdp" {
-						parent.Attrs["delivery-type"] = t
-					}
+				case (t == "mpls" || t == "gre") && parent.Kind == "sdp": // classic `sdp 10 mpls create`
+					parent.Attrs["delivery-type"] = t
 					i++
 					continue
 				case t == "ethernet" || t == "ipv4" || t == "primary" || t == "connector" || t == "prefix": // containers holding attrs
