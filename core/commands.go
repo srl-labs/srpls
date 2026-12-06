@@ -102,6 +102,8 @@ func WorkspaceExecuteCommand(ctx *glsp.Context, params *protocol.ExecuteCommandP
 			return ip.Inventory(content), nil
 		}
 		return nil, nil
+	case CommandBlocks:
+		return handleBlocks(params.Arguments)
 	}
 	return nil, fmt.Errorf("unknown command: %s", params.Command)
 }
