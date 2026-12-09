@@ -69,7 +69,7 @@ func detectAndHandleVersion(ctx *glsp.Context, uri, content string, l Language) 
 			classicNotified[uri] = version + " " + platform
 			notifyVersion(ctx, uri, version, platform, format, false)
 		}
-		scheduler.schedule(ctx, uri, content, l, version) // clears any stale diagnostics
+		scheduler.schedule(ctx, uri, content, l, version) // checked against the classic command tree, if the language has one
 		return
 	}
 	delete(classicNotified, uri) // back to brace/flat: a later switch to classic notifies again
@@ -185,6 +185,40 @@ func TextDocumentDidClose(ctx *glsp.Context, params *protocol.DidCloseTextDocume
 		Diagnostics: []protocol.Diagnostic{},
 	})
 	return nil
+}
+
+// NearestYangModel returns l's model for version, or else for the closest version there are models of,
+// loading it if needed. It's nil when there are none.
+func NearestYangModel(l Language, version string) *yang.Model {
+	if ym := GetYangModel(l, version); ym != nil {
+		return ym
+	}
+	var dir string
+	if r, ok := l.(ModelPathResolver); ok && version != "" {
+		dir = r.YangDirForVersion(version)
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		found := false
+		if r, ok := l.(FallbackResolver); ok {
+			version, dir, found = r.FindFallbackVersion(version)
+		}
+		if r, ok := l.(LatestVersionResolver); ok && !found {
+			version, dir, found = r.FindLatestVersion()
+		}
+		if !found {
+			return nil
+		}
+		if ym := GetYangModel(l, version); ym != nil {
+			return ym
+		}
+	}
+	ym, err := yang.Load(dir, l.SkipDirs(), l.RootModules())
+	if err != nil {
+		commonlog.GetLogger(AppName).Warningf("failed to load YANG models: %v", err)
+		return nil
+	}
+	SetYangModel(l.Name(), version, ym)
+	return ym
 }
 
 func loadYangModel(ctx *glsp.Context, uri, version string, l Language, yangDir string) {
