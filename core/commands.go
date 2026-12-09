@@ -107,6 +107,15 @@ func WorkspaceExecuteCommand(ctx *glsp.Context, params *protocol.ExecuteCommandP
 			return ip.Inventory(content), nil
 		}
 		return nil, nil
+	case CommandBlocks:
+		return handleBlocks(params.Arguments)
+	}
+	for _, l := range Registry {
+		if cp, ok := l.(CommandProvider); ok {
+			if run, ok := cp.Commands()[params.Command]; ok {
+				return run(params.Arguments)
+			}
+		}
 	}
 	for _, l := range Registry {
 		if cp, ok := l.(CommandProvider); ok {
