@@ -223,10 +223,7 @@ func NearestYangModel(l Language, version string) *yang.Model {
 	if dir == "" {
 		return nil
 	}
-	if ym := GetYangModel(l, version); ym != nil {
-		return ym
-	}
-	ym, err := yang.Load(dir, l.SkipDirs(), l.RootModules())
+	ym, err := LoadYangDir(l, dir)
 	if err != nil {
 		commonlog.GetLogger(AppName).Warningf("failed to load YANG models: %v", err)
 		return nil
@@ -240,7 +237,7 @@ func loadYangModel(ctx *glsp.Context, uri, version string, l Language, yangDir s
 
 	if GetYangModel(l, version) == nil {
 		log.Infof("loading YANG models (version %s) from %s", version, yangDir)
-		ym, err := yang.Load(yangDir, l.SkipDirs(), l.RootModules())
+		ym, err := LoadYangDir(l, yangDir)
 		if err != nil {
 			log.Warningf("failed to load YANG models: %v", err)
 			return

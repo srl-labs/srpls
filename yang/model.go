@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	goyang "github.com/openconfig/goyang/pkg/yang"
 	"github.com/tliron/commonlog"
@@ -12,6 +13,30 @@ import (
 
 type Model struct {
 	Root map[string]*goyang.Entry
+
+	modules *goyang.Modules // every file parsed, for Extra
+	mu      sync.Mutex
+	extra   map[string]map[string]*goyang.Entry
+}
+
+// Extra returns the top-level nodes of the modules named by prefix, which Root leaves out (SR OS
+// state, for one). They are built once, from the modules Load already parsed: parsing the files again
+// would cost as much as the model itself.
+func (m *Model) Extra(prefix string) map[string]*goyang.Entry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if root, ok := m.extra[prefix]; ok {
+		return root
+	}
+	var root map[string]*goyang.Entry
+	if m.modules != nil {
+		root = buildRoot(m.modules, []string{prefix})
+	}
+	if m.extra == nil {
+		m.extra = map[string]map[string]*goyang.Entry{}
+	}
+	m.extra[prefix] = root
+	return root
 }
 
 func Load(modelsDir string, skipDirs map[string]bool, rootModules []string) (*Model, error) {
@@ -28,7 +53,7 @@ func Load(modelsDir string, skipDirs map[string]bool, rootModules []string) (*Mo
 
 	root := buildRoot(ms, rootModules)
 	log.Infof("schema loaded: %d top-level nodes", len(root))
-	return &Model{Root: root}, nil
+	return &Model{Root: root, modules: ms}, nil
 }
 
 func collectYangFiles(modelsDir string, skipDirs map[string]bool) ([]string, map[string]bool, error) {

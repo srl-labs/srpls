@@ -22,9 +22,10 @@ var (
 	bareWordRe = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 	// A secret and how it's hashed are one value in MD.
-	hashedRe = regexp.MustCompile(`"?([^\s"]*[A-Z0-9][^\s"]*)"? (hash2?|hash3)( |$)`)
+	secretRe = regexp.MustCompile(`^"?([^\s"]*[A-Z0-9][^\s"]*)"?$`)
+	hashRe   = regexp.MustCompile(`^(hash2?|hash3)$`)
 	// MD has MAC addresses with colons.
-	dashedMACRe = regexp.MustCompile(` [0-9a-fA-F]{2}(-[0-9a-fA-F]{2}){5}( |$)`)
+	dashedMACRe = regexp.MustCompile(`^[0-9a-fA-F]{2}(-[0-9a-fA-F]{2}){5}$`)
 )
 
 // classicConversion is the result of CommandClassicToMD.
@@ -437,10 +438,7 @@ var opposites = map[string]string{
 }
 
 func (m *mdLines) add(line string, isEntry bool) {
-	line = hashedRe.ReplaceAllString(line, `"$1 $2"$3`)
-	line = dashedMACRe.ReplaceAllStringFunc(line, func(mac string) string {
-		return strings.ReplaceAll(mac, "-", ":")
-	})
+	line = mdValues(line)
 	if was, ok := m.entry[line]; ok {
 		m.entry[line] = was && isEntry
 	} else {
@@ -453,6 +451,29 @@ func (m *mdLines) add(line string, isEntry bool) {
 			m.remove(at + opposite)
 		}
 	}
+}
+
+// mdValues rewrites classic values in a line's tokens to their MD form: `"secret" hash2` becomes
+// `"secret hash2"`, 00-11-22-33-44-55 becomes 00:11:22:33:44:55. Text inside quotes is left alone.
+func mdValues(line string) string {
+	locs := mapTokenRe.FindAllStringIndex(line, -1)
+	tok := func(i int) string { return line[locs[i][0]:locs[i][1]] }
+	var b strings.Builder
+	last := 0 // the end of what's written
+	for i := 0; i < len(locs); i++ {
+		start, t := locs[i][0], tok(i)
+		if m := secretRe.FindStringSubmatch(t); m != nil && i > 0 && i+1 < len(locs) && hashRe.MatchString(tok(i+1)) {
+			i++
+			t = `"` + m[1] + " " + tok(i) + `"`
+		} else if dashedMACRe.MatchString(t) {
+			t = strings.ReplaceAll(t, "-", ":")
+		} else {
+			continue
+		}
+		b.WriteString(line[last:start] + t)
+		last = locs[i][1]
+	}
+	return b.String() + line[last:]
 }
 
 func (m *mdLines) remove(line string) {

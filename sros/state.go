@@ -8,7 +8,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 
 	goyang "github.com/openconfig/goyang/pkg/yang"
 	"github.com/srl-labs/srpls/core"
@@ -18,24 +17,18 @@ import (
 // CommandStatePaths lists the state leaves of the config object on a line: [uri, content, line].
 const CommandStatePaths = "srpls.statePaths"
 
-var (
-	stateMu     sync.Mutex
-	stateModels = map[string]*yang.Model{} // by models directory
-)
-
-// stateModel loads nokia-state from dir once; it is only needed when someone asks.
-func (s *SROS) stateModel(dir string) (*yang.Model, error) {
-	stateMu.Lock()
-	defer stateMu.Unlock()
-	if ym := stateModels[dir]; ym != nil {
-		return ym, nil
+// stateRoot is the /state node of the models for the document at uri, and the config model it is
+// built from. The state tree is only built when someone asks for it.
+func (s *SROS) stateRoot(uri string) (*goyang.Entry, *yang.Model, error) {
+	ym := core.NearestYangModel(s, core.DocumentVersions[uri])
+	if ym == nil {
+		return nil, nil, errors.New("no SR OS YANG models")
 	}
-	ym, err := yang.Load(dir, s.SkipDirs(), []string{"nokia-state"})
-	if err != nil {
-		return nil, err
+	root := ym.Extra("nokia-state")["state"]
+	if root == nil {
+		return nil, nil, errors.New("no state model")
 	}
-	stateModels[dir] = ym
-	return ym, nil
+	return root, ym, nil
 }
 
 func (s *SROS) handleStatePaths(args []any) (any, error) {
@@ -51,11 +44,11 @@ func (s *SROS) handleStatePaths(args []any) (any, error) {
 	if s.DetectFormat(content) == core.FormatClassic {
 		return nil, errors.New("state paths are for MD-CLI configs")
 	}
-	version, dir := core.NearestYangDir(s, core.DocumentVersions[uri])
-	if dir == "" {
-		return nil, errors.New("no SR OS YANG models")
+	root, ym, err := s.stateRoot(uri)
+	if err != nil {
+		return nil, err
 	}
-	parsed := s.ParseDocumentWithModel(content, core.NearestYangModel(s, version))
+	parsed := s.ParseDocumentWithModel(content, ym)
 	pl, ok := parsed[int(line)]
 	if !ok || len(pl.PathTokens) == 0 {
 		return nil, errors.New("no config path on this line")
@@ -70,11 +63,7 @@ func (s *SROS) handleStatePaths(args []any) (any, error) {
 			below = append(below, p.PathTokens)
 		}
 	}
-	st, err := s.stateModel(dir)
-	if err != nil {
-		return nil, err
-	}
-	return statePaths(st, tokens, below)
+	return statePaths(root, tokens, below)
 }
 
 // statePath is one state leaf and its YANG type (counter64, enumeration, ...).
@@ -86,11 +75,7 @@ type statePath struct {
 // statePaths maps a config path (configure port 1/1/c1/1) onto the state tree and lists every
 // leaf below it: /state/port[port-id=1/1/c1/1]/oper-state, ... Lists further down get [key=*],
 // and again with the keys of each entry the config has below the object (from the below paths).
-func statePaths(st *yang.Model, tokens []string, below [][]string) ([]statePath, error) {
-	root := st.Root["state"]
-	if root == nil {
-		return nil, errors.New("no state model")
-	}
+func statePaths(root *goyang.Entry, tokens []string, below [][]string) ([]statePath, error) {
 	e, real, wild, n := resolve(root, tokens)
 	if n < len(tokens) {
 		return nil, fmt.Errorf("%s has no state", "/"+strings.Join(tokens[:n+1], " "))
@@ -261,18 +246,13 @@ func (s *SROS) handleStateLeaf(args []any) (any, error) {
 	}
 	uri, _ := args[0].(string)
 	path, _ := args[1].(string)
-	_, dir := core.NearestYangDir(s, core.DocumentVersions[uri])
-	if dir == "" {
-		return nil, errors.New("no SR OS YANG models")
-	}
-	st, err := s.stateModel(dir)
+	e, _, err := s.stateRoot(uri)
 	if err != nil {
 		return nil, err
 	}
-	e := st.Root["state"]
 	// "/state/port[port-id=1/1/c1/1]/oper-state" → state, port, oper-state: keys may hold slashes.
 	elems := pathElem.FindAllStringSubmatch(path, -1)
-	if e == nil || len(elems) == 0 || elems[0][1] != "state" {
+	if len(elems) == 0 || elems[0][1] != "state" {
 		return nil, fmt.Errorf("%s is not a state path", path)
 	}
 	for _, m := range elems[1:] {

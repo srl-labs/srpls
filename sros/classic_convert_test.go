@@ -290,3 +290,18 @@ func TestMDLinesDroppedKeepsEntry(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestMDValues(t *testing.T) {
+	for in, want := range map[string]string{
+		`/configure system security user "a" password "AbC1" hash2`:                     `/configure system security user "a" password "AbC1 hash2"`,
+		`/configure x authentication-key AbC1 hash`:                                     `/configure x authentication-key "AbC1 hash"`,
+		`/configure x mac 00-11-22-aa-bb-cc`:                                            `/configure x mac 00:11:22:aa:bb:cc`,
+		`/configure x description "uplink 00-11-22-33-44-55 to core"`:                   `/configure x description "uplink 00-11-22-33-44-55 to core"`,
+		`/configure x description "VLAN100 hash2 table"`:                                `/configure x description "VLAN100 hash2 table"`,
+		`/configure x description "say \"hi\" 00-11-22-33-44-55" mac 00-11-22-33-44-55`: `/configure x description "say \"hi\" 00-11-22-33-44-55" mac 00:11:22:33:44:55`,
+	} {
+		if got := mdValues(in); got != want {
+			t.Errorf("%s:\n got %s\nwant %s", in, got, want)
+		}
+	}
+}

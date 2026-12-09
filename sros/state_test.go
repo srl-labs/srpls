@@ -10,11 +10,10 @@ import (
 
 func TestStatePaths(t *testing.T) {
 	s := core.GetLanguage("sros").(*SROS)
-	_, dir := core.NearestYangDir(s, "")
-	if dir == "" {
+	if _, dir := core.NearestYangDir(s, ""); dir == "" {
 		t.Skip("no SR OS models")
 	}
-	st, err := s.stateModel(dir)
+	st, _, err := s.stateRoot("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,11 +107,10 @@ func TestStateLeaf(t *testing.T) {
 // Compound keys come as `v1 k2 v2 ...`, and some lists name their first key too.
 func TestStatePathsCompoundKey(t *testing.T) {
 	s := core.GetLanguage("sros").(*SROS)
-	_, dir := core.NearestYangDir(s, "")
-	if dir == "" {
+	if _, dir := core.NearestYangDir(s, ""); dir == "" {
 		t.Skip("no SR OS models")
 	}
-	st, err := s.stateModel(dir)
+	st, _, err := s.stateRoot("")
 	if err != nil {
 		t.Fatal(err)
 	}
