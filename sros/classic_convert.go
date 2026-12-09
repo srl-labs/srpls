@@ -38,6 +38,8 @@ type classicConversion struct {
 func (s *SROS) Commands() map[string]func(args []any) (any, error) {
 	return map[string]func(args []any) (any, error){
 		CommandClassicToMD: s.handleClassicToMD,
+		CommandStatePaths:  s.handleStatePaths,
+		CommandStateLeaf:   s.handleStateLeaf,
 	}
 }
 

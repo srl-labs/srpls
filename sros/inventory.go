@@ -29,6 +29,9 @@ var objects = map[string]string{
 	"sap":         "Services",
 	"spoke-sdp":   "Services",
 	"mesh-sdp":    "Services",
+	// BNG: VPRN/IES › subscriber-interface › group-interface › SAPs
+	"subscriber-interface": "Services",
+	"group-interface":      "Services",
 }
 
 // srv6Objects are only objects under `router X segment-routing segment-routing-v6`
@@ -72,6 +75,8 @@ var kindName = map[string]string{
 	"locator":               "Locator",
 	"micro-segment-locator": "uSID Locator",
 	"block":                 "uSID Block",
+	"subscriber-interface":  "Subscriber Interface",
+	"group-interface":       "Group Interface",
 }
 
 // services are the kinds that get a flavour (EVPN-MPLS, B-VPLS, ...) and R-VPLS bindings resolve to.
@@ -132,6 +137,8 @@ var defaultState = map[string]string{
 	"port":                  "down",
 	"lag":                   "down",
 	"interface":             "up",
+	"subscriber-interface":  "up",
+	"group-interface":       "up",
 	"sap":                   "up",
 	"spoke-sdp":             "up",
 	"mesh-sdp":              "up",
@@ -430,6 +437,7 @@ type folderSpec struct {
 var (
 	childFolders = []folderSpec{
 		{"Interfaces", []string{"interface"}, ""},
+		{"Subscriber Interfaces", []string{"subscriber-interface"}, ""},
 		{"SAPs", []string{"sap"}, "folder-sap"},
 		{"SDPs", []string{"spoke-sdp", "mesh-sdp"}, "folder-sdp"},
 	}

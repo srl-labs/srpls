@@ -187,30 +187,44 @@ func TextDocumentDidClose(ctx *glsp.Context, params *protocol.DidCloseTextDocume
 	return nil
 }
 
+// NearestYangDir returns the models directory for version, or else for the closest version there
+// are models of, with that version. dir is "" when there are none.
+func NearestYangDir(l Language, version string) (string, string) {
+	if r, ok := l.(ModelPathResolver); ok && version != "" {
+		if dir := r.YangDirForVersion(version); isDir(dir) {
+			return version, dir
+		}
+	}
+	if r, ok := l.(FallbackResolver); ok {
+		if v, dir, found := r.FindFallbackVersion(version); found {
+			return v, dir
+		}
+	}
+	if r, ok := l.(LatestVersionResolver); ok {
+		if v, dir, found := r.FindLatestVersion(); found {
+			return v, dir
+		}
+	}
+	return "", ""
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
 // NearestYangModel returns l's model for version, or else for the closest version there are models of,
 // loading it if needed. It's nil when there are none.
 func NearestYangModel(l Language, version string) *yang.Model {
 	if ym := GetYangModel(l, version); ym != nil {
 		return ym
 	}
-	var dir string
-	if r, ok := l.(ModelPathResolver); ok && version != "" {
-		dir = r.YangDirForVersion(version)
+	version, dir := NearestYangDir(l, version)
+	if dir == "" {
+		return nil
 	}
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		found := false
-		if r, ok := l.(FallbackResolver); ok {
-			version, dir, found = r.FindFallbackVersion(version)
-		}
-		if r, ok := l.(LatestVersionResolver); ok && !found {
-			version, dir, found = r.FindLatestVersion()
-		}
-		if !found {
-			return nil
-		}
-		if ym := GetYangModel(l, version); ym != nil {
-			return ym
-		}
+	if ym := GetYangModel(l, version); ym != nil {
+		return ym
 	}
 	ym, err := yang.Load(dir, l.SkipDirs(), l.RootModules())
 	if err != nil {
