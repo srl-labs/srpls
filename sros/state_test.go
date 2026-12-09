@@ -2,6 +2,7 @@ package sros
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/srl-labs/srpls/core"
@@ -40,6 +41,9 @@ func TestStatePaths(t *testing.T) {
 // Lists below the object come with [key=*] and again for each entry the config has.
 func TestStatePathsEntries(t *testing.T) {
 	s := core.GetLanguage("sros").(*SROS)
+	if _, dir := core.NearestYangDir(s, ""); dir == "" {
+		t.Skip("no SR OS models")
+	}
 	cfg := `configure {
     service {
         vprn "bng" {
@@ -82,6 +86,9 @@ func TestStatePathsEntries(t *testing.T) {
 
 func TestStateLeaf(t *testing.T) {
 	s := core.GetLanguage("sros").(*SROS)
+	if _, dir := core.NearestYangDir(s, ""); dir == "" {
+		t.Skip("no SR OS models")
+	}
 	got, err := s.handleStateLeaf([]any{"file:///x.cfg", "/state/port[port-id=1/1/c1/1]/oper-state"})
 	if err != nil {
 		t.Fatal(err)
@@ -95,5 +102,37 @@ func TestStateLeaf(t *testing.T) {
 	}
 	if _, err := s.handleStateLeaf([]any{"file:///x.cfg", "/state/port[port-id=1/1/c1/1]/nope"}); err == nil {
 		t.Error("want an error for an unknown leaf")
+	}
+}
+
+// Compound keys come as `v1 k2 v2 ...`, and some lists name their first key too.
+func TestStatePathsCompoundKey(t *testing.T) {
+	s := core.GetLanguage("sros").(*SROS)
+	_, dir := core.NearestYangDir(s, "")
+	if dir == "" {
+		t.Skip("no SR OS models")
+	}
+	st, err := s.stateModel(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := []string{"configure", "service", "vpls", `"x"`, "sap", "1/1/c1/1:1", "eth-cfm",
+		"mep", "md-admin-name", `"d"`, "ma-admin-name", `"a"`, "mep-id", "1"}
+	got, err := statePaths(st, tokens, nil)
+	want := "/state/service/vpls[service-name=x]/sap[sap-id=1/1/c1/1:1]/eth-cfm/mep[md-admin-name=d][ma-admin-name=a][mep-id=1]/"
+	if err != nil || len(got) == 0 || !strings.HasPrefix(got[0].Path, want) {
+		t.Fatalf("got %d paths, err %v, first %v; want prefix %s", len(got), err, got, want)
+	}
+}
+
+func TestStateLeafBadPath(t *testing.T) {
+	s := core.GetLanguage("sros").(*SROS)
+	if _, dir := core.NearestYangDir(s, ""); dir == "" {
+		t.Skip("no SR OS models")
+	}
+	for _, p := range []string{"", "nope", "/port/oper-state"} {
+		if _, err := s.handleStateLeaf([]any{"file:///x.cfg", p}); err == nil {
+			t.Errorf("%q: want an error", p)
+		}
 	}
 }

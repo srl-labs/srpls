@@ -138,7 +138,12 @@ func resolve(e *goyang.Entry, tokens []string, onList ...func(real, wild string)
 		real += "/" + name
 		wild += "/" + name
 		if e.IsList() {
-			for k := range strings.FieldsSeq(e.Key) {
+			// Compound keys are written `v1 k2 v2`, some lists name the first key too (`mep md-admin-name "d" ...`).
+			keys := strings.Fields(e.Key)
+			for j, k := range keys {
+				if i+1 < len(tokens) && tokens[i+1] == k && (j > 0 || len(keys) > 1) {
+					i++ // the key's name, before its value
+				}
 				if i+1 >= len(tokens) {
 					return e, real, wild, len(tokens)
 				}
@@ -265,8 +270,12 @@ func (s *SROS) handleStateLeaf(args []any) (any, error) {
 		return nil, err
 	}
 	e := st.Root["state"]
-	// "/state/port[port-id=1/1/c1/1]/oper-state" → port, oper-state: keys may hold slashes.
-	for _, m := range pathElem.FindAllStringSubmatch(path, -1)[1:] {
+	// "/state/port[port-id=1/1/c1/1]/oper-state" → state, port, oper-state: keys may hold slashes.
+	elems := pathElem.FindAllStringSubmatch(path, -1)
+	if e == nil || len(elems) == 0 || elems[0][1] != "state" {
+		return nil, fmt.Errorf("%s is not a state path", path)
+	}
+	for _, m := range elems[1:] {
 		if e = dataChild(e, m[1]); e == nil {
 			return nil, fmt.Errorf("%s is not in the state model", path)
 		}

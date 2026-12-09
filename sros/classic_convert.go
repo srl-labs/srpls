@@ -464,6 +464,9 @@ func (m *mdLines) remove(line string) {
 func (m *mdLines) result() []string {
 	implied := map[string]bool{}
 	for _, l := range m.lines {
+		if m.dropped[l] { // a removed line doesn't keep its entry
+			continue
+		}
 		for i := range l {
 			if l[i] == ' ' {
 				implied[l[:i]] = true

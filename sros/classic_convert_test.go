@@ -277,3 +277,16 @@ func TestClassicToMDCommand(t *testing.T) {
 		t.Error("converted without SR OS")
 	}
 }
+
+// A removed line must not hide the entry it went through: the entry stays.
+func TestMDLinesDroppedKeepsEntry(t *testing.T) {
+	m := &mdLines{entry: map[string]bool{}, dropped: map[string]bool{}}
+	m.add(`/configure router "Base" interface "x"`, true)
+	m.add(`/configure router "Base" interface "x" admin-state disable`, false)
+	m.add(`/configure router "Base" interface "x" admin-state enable`, false) // drops disable
+	m.remove(`/configure router "Base" interface "x" admin-state enable`)
+	got := m.result()
+	if len(got) != 1 || got[0] != `/configure router "Base" interface "x"` {
+		t.Errorf("got %q", got)
+	}
+}
