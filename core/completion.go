@@ -469,6 +469,17 @@ func listKeyTokenCount(entry *goyang.Entry) int {
 	return 1 + (numKeys-1)*2
 }
 
+// namesFirstKey tells if tok, right after a list's name, is the name of its first key and not its value:
+// some lists have it, as in `mep md-admin-name "a" ma-admin-name "b" ...`. A string key could just have that value.
+func namesFirstKey(entry *goyang.Entry, tok string) bool {
+	keys := strings.Fields(entry.Key)
+	if len(keys) == 0 || tok != keys[0] {
+		return false
+	}
+	k := entry.Dir[keys[0]]
+	return len(keys) > 1 || k != nil && k.Type != nil && k.Type.Kind != goyang.Ystring
+}
+
 func schemaPath(entry *goyang.Entry) string {
 	var parts []string
 	for e := entry; e != nil; e = e.Parent {

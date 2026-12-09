@@ -69,7 +69,7 @@ func detectAndHandleVersion(ctx *glsp.Context, uri, content string, l Language) 
 			classicNotified[uri] = version + " " + platform
 			notifyVersion(ctx, uri, version, platform, format, false)
 		}
-		scheduler.schedule(ctx, uri, content, l, version) // clears any stale diagnostics
+		scheduler.schedule(ctx, uri, content, l, version) // checked against the classic command tree, if the language has one
 		return
 	}
 	delete(classicNotified, uri) // back to brace/flat: a later switch to classic notifies again
@@ -187,12 +187,57 @@ func TextDocumentDidClose(ctx *glsp.Context, params *protocol.DidCloseTextDocume
 	return nil
 }
 
+// NearestYangDir returns the models directory for version, or else for the closest version there
+// are models of, with that version. dir is "" when there are none.
+func NearestYangDir(l Language, version string) (string, string) {
+	if r, ok := l.(ModelPathResolver); ok && version != "" {
+		if dir := r.YangDirForVersion(version); isDir(dir) {
+			return version, dir
+		}
+	}
+	if r, ok := l.(FallbackResolver); ok {
+		if v, dir, found := r.FindFallbackVersion(version); found {
+			return v, dir
+		}
+	}
+	if r, ok := l.(LatestVersionResolver); ok {
+		if v, dir, found := r.FindLatestVersion(); found {
+			return v, dir
+		}
+	}
+	return "", ""
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+// NearestYangModel returns l's model for version, or else for the closest version there are models of,
+// loading it if needed. It's nil when there are none.
+func NearestYangModel(l Language, version string) *yang.Model {
+	if ym := GetYangModel(l, version); ym != nil {
+		return ym
+	}
+	version, dir := NearestYangDir(l, version)
+	if dir == "" {
+		return nil
+	}
+	ym, err := LoadYangDir(l, dir)
+	if err != nil {
+		commonlog.GetLogger(AppName).Warningf("failed to load YANG models: %v", err)
+		return nil
+	}
+	SetYangModel(l.Name(), version, ym)
+	return ym
+}
+
 func loadYangModel(ctx *glsp.Context, uri, version string, l Language, yangDir string) {
 	log := commonlog.GetLogger(AppName)
 
 	if GetYangModel(l, version) == nil {
 		log.Infof("loading YANG models (version %s) from %s", version, yangDir)
-		ym, err := yang.Load(yangDir, l.SkipDirs(), l.RootModules())
+		ym, err := LoadYangDir(l, yangDir)
 		if err != nil {
 			log.Warningf("failed to load YANG models: %v", err)
 			return

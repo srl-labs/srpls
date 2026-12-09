@@ -655,6 +655,9 @@ func (d *DefaultLanguage) ValidateLine(pl ParsedLine, lineNum uint32, ym *yang.M
 
 			// validate all key values for compound keys
 			keys := strings.Fields(entry.Key)
+			if namesFirstKey(entry, tokens[i]) && i+1 < len(tokens) {
+				i++
+			}
 			if i-1 >= pl.ParentDepth {
 				keyIdx := i // first key value token
 				for k, keyName := range keys {

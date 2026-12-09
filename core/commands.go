@@ -63,6 +63,11 @@ type Converter interface {
 	UnflattenWithModel(content string, ym *yang.Model) string
 }
 
+// CommandProvider is implemented by languages with commands of their own, by executeCommand name.
+type CommandProvider interface {
+	Commands() map[string]func(args []any) (any, error)
+}
+
 // WorkspaceExecuteCommand handles workspace/executeCommand requests.
 func WorkspaceExecuteCommand(ctx *glsp.Context, params *protocol.ExecuteCommandParams) (any, error) {
 	switch params.Command {
@@ -104,6 +109,13 @@ func WorkspaceExecuteCommand(ctx *glsp.Context, params *protocol.ExecuteCommandP
 		return nil, nil
 	case CommandBlocks:
 		return handleBlocks(params.Arguments)
+	}
+	for _, l := range Registry {
+		if cp, ok := l.(CommandProvider); ok {
+			if run, ok := cp.Commands()[params.Command]; ok {
+				return run(params.Arguments)
+			}
+		}
 	}
 	return nil, fmt.Errorf("unknown command: %s", params.Command)
 }

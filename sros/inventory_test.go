@@ -443,3 +443,58 @@ Services
 		}
 	}
 }
+
+// BNG: subscriber and group interfaces nest under the VPRN, SAPs under the group interface.
+func TestInventoryBNG(t *testing.T) {
+	s := core.GetLanguage("sros").(*SROS)
+	md := `configure {
+    service {
+        vprn "bng" {
+            admin-state enable
+            service-id 100
+            subscriber-interface "sub-1" {
+                ipv4 {
+                    address 100.64.0.1 {
+                        prefix-length 22
+                    }
+                }
+                group-interface "grp-1" {
+                    sap 1/1/c1/1:100.10 {
+                    }
+                }
+            }
+        }
+    }
+}
+`
+	classic := `configure
+    service
+        vprn 100 name "bng" customer 1 create
+            subscriber-interface "sub-1" create
+                address 100.64.0.1/22
+                group-interface "grp-1" create
+                    sap 1/1/c1/1:100.10 create
+                    exit
+                exit
+            exit
+            no shutdown
+        exit
+    exit
+exit all
+`
+	want := `Services
+  VPRN
+    100: bng [up]
+      Subscriber Interfaces
+        sub-1 [up]
+          Group Interface grp-1 [up]
+            SAP 1/1/c1/1:100.10 [up]
+`
+	for name, cfg := range map[string]string{"md": md, "classic": classic} {
+		var b strings.Builder
+		render(s.Inventory(cfg), 0, &b)
+		if b.String() != want {
+			t.Errorf("%s:\n%s\nwant:\n%s", name, b.String(), want)
+		}
+	}
+}
