@@ -87,11 +87,108 @@ func parseModules(log commonlog.Logger, yangFiles []string, dirs map[string]bool
 			log.Warningf("reading %s: %v", f, err)
 			continue
 		}
-		if err := ms.Parse(string(data), f); err != nil {
+		err = ms.Parse(string(data), f)
+		if err != nil {
+			// goyang does not know `must` under an action's `input` or `output` (YANG 1.1), and gives
+			// up on the whole module. Those constraints say nothing about config, so parse without them.
+			if stripped := withoutIOMusts(string(data), f); stripped != "" {
+				err = ms.Parse(stripped, f)
+			}
+		}
+		if err != nil {
 			log.Warningf("parsing %s: %v", f, err)
 		}
 	}
 	return ms
+}
+
+// withoutIOMusts returns the module source with every `must` statement that sits directly in an
+// `input` or `output` removed, or "" if there is none to remove.
+func withoutIOMusts(data, path string) string {
+	statements, err := goyang.Parse(data, path)
+	if err != nil {
+		return ""
+	}
+	lines := strings.SplitAfter(data, "\n")
+	offset := make([]int, len(lines)+1)
+	for i, l := range lines {
+		offset[i+1] = offset[i] + len(l)
+	}
+	type span struct{ from, to int }
+	var cuts []span
+	var visit func(s *goyang.Statement)
+	visit = func(s *goyang.Statement) {
+		for _, c := range s.SubStatements() {
+			if c.Keyword == "must" && (s.Keyword == "input" || s.Keyword == "output") {
+				// Location is `file:line:col`, both counted from 1.
+				var line, col int
+				loc := c.Location()
+				if _, err := fmt.Sscanf(loc[strings.LastIndex(loc[:strings.LastIndex(loc, ":")], ":")+1:], "%d:%d", &line, &col); err == nil && line >= 1 && line <= len(lines) {
+					from := offset[line-1] + col - 1
+					if to := statementEnd(data, from); to > from {
+						cuts = append(cuts, span{from, to})
+					}
+				}
+				continue
+			}
+			visit(c)
+		}
+	}
+	for _, s := range statements {
+		visit(s)
+	}
+	if len(cuts) == 0 {
+		return ""
+	}
+	var out strings.Builder
+	last := 0
+	for _, c := range cuts {
+		if c.from < last {
+			continue
+		}
+		out.WriteString(data[last:c.from])
+		last = c.to
+	}
+	out.WriteString(data[last:])
+	return out.String()
+}
+
+// statementEnd returns the offset just past the statement starting at from: its `;`, or the `}`
+// closing its block. Quoted strings and comments may hold any of those characters.
+func statementEnd(data string, from int) int {
+	depth := 0
+	for i := from; i < len(data); i++ {
+		switch c := data[i]; {
+		case c == '"':
+			for i++; i < len(data) && data[i] != '"'; i++ {
+				if data[i] == '\\' {
+					i++
+				}
+			}
+		case c == '\'':
+			for i++; i < len(data) && data[i] != '\''; i++ {
+			}
+		case c == '/' && strings.HasPrefix(data[i:], "//"):
+			for ; i < len(data) && data[i] != '\n'; i++ {
+			}
+		case c == '/' && strings.HasPrefix(data[i:], "/*"):
+			end := strings.Index(data[i:], "*/")
+			if end < 0 {
+				return -1
+			}
+			i += end + 1
+		case c == '{':
+			depth++
+		case c == '}':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		case c == ';' && depth == 0:
+			return i + 1
+		}
+	}
+	return -1
 }
 
 func processModules(log commonlog.Logger, ms *goyang.Modules) {
@@ -112,7 +209,7 @@ func buildRoot(ms *goyang.Modules, rootModules []string) map[string]*goyang.Entr
 		if mod == nil || !matchesRootModules(mod.Name, rootModules) {
 			continue
 		}
-		entry := goyang.ToEntry(mod)
+		entry := toEntry(mod)
 		if entry == nil || entry.Dir == nil {
 			continue
 		}
@@ -124,6 +221,18 @@ func buildRoot(ms *goyang.Modules, rootModules []string) map[string]*goyang.Entr
 		}
 	}
 	return root
+}
+
+// toEntry builds the schema tree of a module. goyang panics on a module that depends on one it
+// could not parse; such a module is left out instead of taking the server down.
+func toEntry(mod *goyang.Module) (entry *goyang.Entry) {
+	defer func() {
+		if r := recover(); r != nil {
+			commonlog.GetLogger("").Warningf("skipping module %s: %v", mod.Name, r)
+			entry = nil
+		}
+	}()
+	return goyang.ToEntry(mod)
 }
 
 func mergeEntry(root map[string]*goyang.Entry, name string, child *goyang.Entry) {
