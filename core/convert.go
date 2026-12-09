@@ -297,7 +297,7 @@ func (d *DefaultLanguage) UnflattenWithModel(content string, ym *yang.Model) str
 						bracketIdx := strings.Index(maskedLeaf, "[")
 						keyword := strings.TrimSpace(leaf[:bracketIdx])
 						listContent := strings.TrimSpace(leaf[bracketIdx+1 : len(leaf)-1])
-						vals := strings.Fields(listContent)
+						vals := TokenizeLine(listContent)
 						sb.WriteString(indent + "    " + keyword + " [\n")
 						for _, v := range vals {
 							sb.WriteString(indent + "        " + v + "\n")
@@ -314,6 +314,9 @@ func (d *DefaultLanguage) UnflattenWithModel(content string, ym *yang.Model) str
 	}
 
 	writeNode(root, "")
+	for _, leaf := range root.leaves { // not in the model at all
+		sb.WriteString(leaf + "\n")
+	}
 
 	return preamble + sb.String()
 }
@@ -345,6 +348,9 @@ func splitFlatLineWithModel(body string, ym *yang.Model) (containerPath []string
 			listParts = append(listParts, tok)
 			rest = afterTok
 			keyCount := listKeyTokenCount(entry)
+			if first, _ := nextToken(rest); namesFirstKey(entry, first) {
+				keyCount++
+			}
 			for k := 0; k < keyCount && rest != ""; k++ {
 				keyTok, keyEnd := nextToken(rest)
 				if keyTok == "" {
@@ -493,7 +499,7 @@ func (d *DefaultLanguage) Unflatten(content string) string {
 						bracketIdx := strings.Index(maskedLeaf, "[")
 						keyword := strings.TrimSpace(leaf[:bracketIdx])
 						listContent := strings.TrimSpace(leaf[bracketIdx+1 : len(leaf)-1])
-						vals := strings.Fields(listContent)
+						vals := TokenizeLine(listContent)
 						sb.WriteString(indent + "    " + keyword + " [\n")
 						for _, v := range vals {
 							sb.WriteString(indent + "        " + v + "\n")
