@@ -13,6 +13,10 @@ import (
 
 var versionKeyRe = regexp.MustCompile(`(?i)version\s*=\s*(\S+)`)
 
+// frontPanelPortRe matches the ports a platform file lists, ethernet-<slot>/<port>,
+// and the breakout ports of a connector, ethernet-<slot>/<connector>/<port>.
+var frontPanelPortRe = regexp.MustCompile(`^ethernet-(\d+)/(\d+)(?:/(\d+))?$`)
+
 type SRLinux struct {
 	core.DefaultLanguage
 }
@@ -102,11 +106,24 @@ func (s *SRLinux) ValidateHint(schemaPath string, value string, content string, 
 		return nil
 	}
 
+	// Only front-panel ports depend on the platform. system0, lo, irb, lag and
+	// the other logical interfaces exist on every one, and the YANG pattern
+	// already rejects a name that is none of them.
+	match := frontPanelPortRe.FindStringSubmatch(value)
+	if match == nil {
+		return nil
+	}
+	port := value
+	if match[3] != "" {
+		// A breakout port is there when its connector is.
+		port = "ethernet-" + match[1] + "/" + match[2]
+	}
+
 	platform := DetectPlatform(content)
 	ifaces := InterfacesForPlatform(platform)
 
 	for _, iface := range ifaces {
-		if iface == value {
+		if iface == port {
 			return nil
 		}
 	}
