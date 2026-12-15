@@ -142,7 +142,6 @@ fn range(line: &str, number: usize, start: usize, end: usize) -> Value {
     json!({"start": {"line": number, "character": character(line, start)}, "end": {"line": number, "character": character(line, end)}})
 }
 
-/// The models of one directory.
 /// The schema of the configuration, from the models in a directory.
 fn read_models(nos: Nos, dir: &Path) -> Option<Schema> {
     match Modules::load_dir(dir, nos.skip_dirs()) {

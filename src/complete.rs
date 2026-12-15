@@ -14,6 +14,8 @@ const VALUE: u8 = 12;
 const KEYWORD: u8 = 14;
 const SNIPPET: u8 = 15;
 const ENUM_MEMBER: u8 = 20;
+
+const MAX_NUMBERS: i128 = 10_000;
 const OPERATOR: u8 = 24;
 
 /// Where a path of tokens leads from a node: the node whose children can follow, which is none
@@ -58,8 +60,8 @@ pub fn complete(nos: Nos, text: &str, root: Node, number: usize, at: usize) -> V
         return json!([item("/", OPERATOR, "/".to_owned())]);
     }
 
-    // The values of a type: the names of an enumeration or of identities, or else a hint of
-    // what the type is.
+    // The values of a type: the names of an enumeration or of identities, the numbers of a
+    // range that is not too long, or else a hint of what the type is.
     fn of_type(ty: Type, prefix: &str, item: &dyn Fn(&str, u8, String) -> Value, out: &mut Vec<Value>) {
         let names = |names: &mut dyn Iterator<Item = &str>, kind: u8, out: &mut Vec<Value>| {
             out.extend(names.filter(|name| name.starts_with(prefix)).map(|name| item(name, kind, name.to_owned())));
@@ -69,6 +71,17 @@ pub fn complete(nos: Nos, text: &str, root: Node, number: usize, at: usize) -> V
             BaseType::Boolean => return names(&mut ["true", "false"].into_iter(), VALUE, out),
             BaseType::Union => return ty.members().for_each(|member| of_type(member, prefix, item, out)),
             _ => {}
+        }
+        let count: i128 = ty.range().iter().map(|(low, high)| high - low + 1).sum();
+        if ty.base() != BaseType::Decimal64 && (1..=MAX_NUMBERS).contains(&count) {
+            let numbers = ty.range().iter().flat_map(|&(low, high)| low..=high).map(|number| number.to_string());
+            for (place, number) in numbers.enumerate().filter(|(_, number)| number.starts_with(prefix)) {
+                let mut value = item(&number, VALUE, number.clone());
+                // Clients sort by text, which puts 10 before 9.
+                value["sortText"] = json!(format!("{place:05}"));
+                out.push(value);
+            }
+            return;
         }
         use BaseType::*;
         let named = ty.name() != ty.base().name() || matches!(ty.base(), String | Int8 | Int16 | Int32 | Int64 | Uint8 | Uint16 | Uint32 | Uint64 | Decimal64 | Binary | LeafRef | Empty);
@@ -233,9 +246,13 @@ mod tests {
         assert_eq!(labels(nos, text, 4, 8), ["lanes", "port-speed"]);
         // The name of the second key, then its value.
         assert_eq!(labels(nos, text, 6, 19), ["vlan"]);
-        assert_eq!(labels(nos, "interface x {\n    subinterface 1 vlan \n", 1, 24), ["<uint16>", "<vlan>"]);
+        let vlans = labels(nos, "interface x {\n    subinterface 1 vlan \n", 1, 24);
+        assert_eq!((vlans.len(), &vlans[0], &vlans[4093..]), (4095, &"1".to_owned(), &["4094".to_owned(), "<vlan>".to_owned()][..]));
+        // A longer range is not listed.
+        assert_eq!(labels(nos, "interface x {\n    subinterface \n", 1, 17), ["0", "<uint32>", "<index>"]);
         assert_eq!(labels(nos, text, 7, 9), ["true", "false"]);
-        assert_eq!(labels(nos, text, 8, 8), ["<uint16>"]);
+        assert_eq!(labels(nos, text, 8, 8).len(), 8001);
+        assert_eq!(labels(nos, "interface x {\n    mtu 950\n", 1, 11), ["9500"]);
         // The interfaces of the platform come before what the type of the key says.
         let keys = labels(nos, text, 10, 10);
         assert_eq!((&keys[1], &keys[keys.len() - 2..]), (&"ethernet-1/1".to_owned(), &["<string>".to_owned(), "<name>".to_owned()][..]));
@@ -257,8 +274,8 @@ mod tests {
         assert_eq!(labels(nos, "set / interface ethernet-1/1 admin-state ", 0, 41), ["disable", "enable"]);
         assert_eq!(labels(nos, "/interface x m", 0, 14), ["mtu"]);
         // In the brackets of a leaf-list its values, and nothing after them.
-        let list = "/interface x ethernet lanes [ 1 <u ] ";
-        assert_eq!([30, 32, 34, 37].map(|at| labels(nos, list, 0, at)), [vec!["<uint8>"], vec!["<uint8>"], vec!["<uint8>"], vec![]]);
+        let list = "/interface x ethernet lanes [ 1 25 ] ";
+        assert_eq!([30, 32, 34, 37].map(|at| labels(nos, list, 0, at).len()), [256, 256, 7, 0]);
         assert_eq!(complete(nos, list, schema().root(), 0, 34)[0]["textEdit"]["range"]["start"]["character"], 32);
         // A string key of SR OS is written in quotes.
         let name = &complete(Nos::Sros, "/interface ", schema().root(), 0, 11)[0];
