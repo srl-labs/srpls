@@ -155,7 +155,7 @@ fn check_line(nos: Nos, root: Node, line: &Line, platform: &str) -> Option<Diag>
                             return at(value, false, why);
                         }
                         let ports = k == 0 && nos == Nos::Srlinux && entry.name() == "interface" && schema_path(entry) == "interface";
-                        if ports && !srlinux::interfaces(platform).iter().any(|interface| interface == value) {
+                        if ports && srlinux::lacks(platform, value) {
                             return at(value, true, format!("Unknown interface '{value}' for platform {platform}"));
                         }
                         value_at += if k == 0 { 1 } else { 2 };
@@ -284,7 +284,7 @@ interface ethernet-1/1 {
     subinterface x vlan 1 {
     }
 }
-interface lag9 {
+interface ethernet-9/1 {
 }
 ";
         assert_eq!(
@@ -299,13 +299,13 @@ interface lag9 {
                 "15:9-12 Invalid value 'yes'; expected 'true' or 'false'",
                 "16:24-28 Value '4095' is out of range for uint16 (1..4094)",
                 "18:17-18 Invalid uint32 value 'x': not a valid unsigned integer",
-                "21:10-14 Unknown interface 'lag9' for platform 7220-IXR-D2L",
+                "21:10-22 Unknown interface 'ethernet-9/1' for platform 7220-IXR-D2L",
             ]
         );
         let flat = "/interface ethernet-1/1 mtu 9000\n/interface ethernet-1/2 mtu 70000\n/interface é1 nothing here\n/interface ethernet-1/1 description \"two\nlines\"\n";
         assert_eq!(
             messages(Nos::Srlinux, flat, Some(schema.root())),
-            ["1:28-33 Value '70000' is out of range for uint16 (1500..9500)", "2:11-14 Unknown interface 'é1' for platform 7220-IXR-D2L"]
+            ["1:28-33 Value '70000' is out of range for uint16 (1500..9500)", "2:15-22 Unknown path element 'nothing'"]
         );
     }
 

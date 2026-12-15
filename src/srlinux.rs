@@ -13,6 +13,8 @@ const DEFAULT: &str = "7220-IXR-D2L";
 const HIGHLIGHT: &str = "#005aff";
 
 static PLATFORM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)platform\s*=\s*(\S+)").unwrap());
+/// A front-panel port, `ethernet-<slot>/<port>`, and after it the number of a breakout port.
+static PORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(ethernet-[0-9]+/[0-9]+)(?:/[0-9]+)?$").unwrap());
 /// The attributes that say how a port is drawn.
 static DRAWN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\s(?:style|fill|opacity)="[^"]*""#).unwrap());
 
@@ -56,6 +58,12 @@ pub fn platform(text: &str) -> &'static str {
 /// The interfaces of a platform, or else of the default one.
 pub fn interfaces(platform: &str) -> &'static [String] {
     find(platform).or_else(|| find(DEFAULT)).map_or(&[], |platform| &platform.interfaces)
+}
+
+/// Whether an interface is a front-panel port that the platform does not have. A breakout port
+/// is there when its connector is. `system0`, loopbacks, IRBs and LAGs are on every platform.
+pub fn lacks(platform: &str, interface: &str) -> bool {
+    PORT.captures(interface).is_some_and(|port| !interfaces(platform).iter().any(|known| *known == port[1]))
 }
 
 /// A drawing of the front panel of the document's platform with the port of `interface` lit, as
@@ -112,6 +120,16 @@ mod tests {
         assert!(interfaces("7220-IXR-D3").contains(&"ethernet-1/32".to_owned()));
         assert_eq!(interfaces("nothing"), interfaces(DEFAULT));
         assert!(names().windows(2).all(|pair| pair[0] < pair[1]) && names().contains(&DEFAULT));
+    }
+
+    #[test]
+    fn only_front_panel_ports_are_of_a_platform() {
+        for name in ["ethernet-1/1", "ethernet-1/34", "mgmt0", "system0", "lo0", "irb0", "lag1", "ethernet-1/3/1", "ethernet-1/3/4"] {
+            assert!(!lacks("7220-IXR-D3L", name), "{name}");
+        }
+        for name in ["ethernet-1/35", "ethernet-1/99", "ethernet-2/1", "ethernet-1/35/1"] {
+            assert!(lacks("7220-IXR-D3L", name), "{name}");
+        }
     }
 
     #[test]
