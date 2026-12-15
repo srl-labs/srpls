@@ -1,0 +1,17 @@
+[package]
+name = "srpls"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Language server for Nokia SR Linux and SR OS"
+repository = "https://github.com/srl-labs/srpls"
+
+[dependencies]
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+flate2 = "1"
+regex = "1"
+rustyang = { git = "https://github.com/kaelemc/rustyang.git" }
+serde_json = "1"
+
+[profile.release]
+strip = true

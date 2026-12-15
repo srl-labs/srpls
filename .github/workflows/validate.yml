@@ -1,0 +1,37 @@
+name: validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # The built program checks the configs of tests/configs against the models that it downloads.
+  # The valid configs of SR OS are what an SR-SIM node prints for `admin show configuration`, for
+  # that with `flat` and with `full-context`, and for `admin display-config`.
+  validate:
+    name: Validate (${{ matrix.nos }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        nos: [srlinux, sros]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Valid configs have nothing wrong
+        run: |
+          for config in tests/configs/${{ matrix.nos }}/valid*.cfg; do
+            target/release/srpls validate --config-file "$config"
+          done
+
+      # An invalid config has what the `.out` file of its name lists, and nothing else.
+      - name: Invalid configs have what is expected
+        run: |
+          for config in tests/configs/${{ matrix.nos }}/invalid*.cfg; do
+            diff <(target/release/srpls validate --config-file "$config") "${config%.cfg}.out"
+          done

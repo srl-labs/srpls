@@ -8,17 +8,47 @@ on:
 
 jobs:
   ci:
-    name: Lint & Build
-    runs-on: ubuntu-latest
+    name: Lint & Test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
+      # The tests of the SR OS state do nothing where there are no models.
+      - name: SR OS models
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p ~/.srpls/sros/yang/latest_sros_26.10.R1
+          curl -sSfL https://github.com/nokia-steward/7x50_YangModels/archive/refs/tags/sros_26.10.r1.tar.gz | tar -xz --strip-components=1 -C ~/.srpls/sros/yang/latest_sros_26.10.R1
 
       - name: Lint
-        uses: golangci/golangci-lint-action@v7
+        run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Build
-        run: go build ./...
+      - name: Test
+        run: cargo test --locked
+
+  # Every target and package of a release is built as in release.yml, and nothing is published.
+  release-build:
+    name: Release build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          version: latest
+          args: release --snapshot --clean
+
+      - name: Run the Linux binary
+        run: |
+          binary=$(find dist -type f -name srpls -exec file {} + | grep 'ELF 64-bit.*x86-64' | cut -d: -f1 | head -n 1)
+          "$binary" --version
