@@ -1,11 +1,14 @@
-//! A language server for Nokia SR Linux and SR OS configs, over stdio.
+//! A language server for Nokia SR Linux and SR OS configs, over stdio, which also checks one
+//! file from the command line.
 //!
 //!     srpls --nos <srlinux|sros>
+//!     srpls validate --config-file <file>
 //!
 //! The YANG models of a version are in `~/.srpls/<nos>/yang/<prefix><version>`, where the client
-//! puts them. A document names its version in its first lines.
+//! of the server puts them and `validate` downloads them. A document names its version in its
+//! first lines.
 //!
-//! Every message is answered before the next is read.
+//! The server answers every message before it reads the next.
 
 mod check;
 mod classic;
@@ -21,6 +24,7 @@ mod state;
 #[cfg(test)]
 mod testing;
 mod tokens;
+mod validate;
 mod version;
 
 use lang::{Format, Nos};
@@ -48,6 +52,43 @@ const MAX_MESSAGE: usize = 1 << 28;
 /// The stack of the thread that serves, in bytes. Blocks are walked by recursion, and the main
 /// thread of Windows has 1 MiB.
 const STACK: usize = 64 << 20;
+
+/// A language server for Nokia SR Linux and SR OS configs, over stdio
+#[derive(clap::Parser)]
+#[command(disable_version_flag = true, subcommand_negates_reqs = true)]
+struct Cli {
+    /// The NOS of the configs to serve
+    #[arg(long, required = true)]
+    nos: Option<Nos>,
+    /// Print the version
+    #[arg(long, exclusive = true)]
+    version: bool,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Check one config and print a line for each problem
+    #[command(after_help = "Ends with 0 when nothing is wrong, 1 when something is, and 2 when the config could not be checked.")]
+    Validate {
+        /// The NOS, for a config not named *.sros.cfg or *.srl.cfg
+        #[arg(long)]
+        nos: Option<Nos>,
+        /// The config to check
+        #[arg(long)]
+        config_file: PathBuf,
+        /// The version to read it as, in place of the one that it names
+        #[arg(long)]
+        version: Option<String>,
+        /// A directory of YANG models to use, whatever the version
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
+        /// Do not download models that are missing from ~/.srpls
+        #[arg(long)]
+        no_download: bool,
+    },
+}
 
 fn invalid(why: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.to_string())
@@ -102,6 +143,17 @@ fn range(line: &str, number: usize, start: usize, end: usize) -> Value {
 }
 
 /// The models of one directory.
+/// The schema of the configuration, from the models in a directory.
+fn read_models(nos: Nos, dir: &Path) -> Option<Schema> {
+    match Modules::load_dir(dir, nos.skip_dirs()) {
+        Ok(modules) => Some(modules.compile(|module| nos.is_root(module))),
+        Err(error) => {
+            eprintln!("srpls: failed to load YANG models: {error}");
+            None
+        }
+    }
+}
+
 struct Model {
     /// The configuration, which documents are written against.
     schema: Schema,
@@ -188,13 +240,7 @@ impl<W: Write> Server<W> {
             Some(model) => model.clone(),
             None => {
                 eprintln!("srpls: loading YANG models (version {version}) from {}", dir.display());
-                let schema = match Modules::load_dir(dir, nos.skip_dirs()) {
-                    Ok(modules) => modules.compile(|module| nos.is_root(module)),
-                    Err(error) => {
-                        eprintln!("srpls: failed to load YANG models: {error}");
-                        return None;
-                    }
-                };
+                let schema = read_models(nos, dir)?;
                 let model = Rc::new(Model { schema, dir: dir.to_owned(), state: OnceCell::new() });
                 self.dirs.insert(dir.to_owned(), model.clone());
                 model
@@ -423,35 +469,39 @@ fn serve(nos: Nos, home: PathBuf, mut input: impl BufRead, out: impl Write) -> i
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    // The value of a flag, which is written `--nos sros` or `--nos=sros`, with one dash or two.
-    let flag = |name: &str| {
-        args.iter().enumerate().find_map(|(at, arg)| {
-            let rest = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-'))?.strip_prefix(name)?;
-            match rest.strip_prefix('=') {
-                Some(value) => Some(value.to_owned()),
-                None => rest.is_empty().then(|| args.get(at + 1).cloned().unwrap_or_default()),
-            }
-        })
-    };
-    if flag("version").is_some() {
+    // The VS Code extension asks for the version with one dash.
+    let args = std::env::args().map(|arg| if arg == "-version" { "--version".to_owned() } else { arg });
+    let cli = <Cli as clap::Parser>::parse_from(args);
+    if cli.version {
         println!("{VERSION}");
         return;
     }
-    let Some(name) = flag("nos") else {
-        eprintln!("required flag: --nos\nusage: srpls --nos <srlinux|sros>\n       srpls --version");
-        std::process::exit(1);
-    };
-    let Some(nos) = Nos::named(&name) else {
-        eprintln!("unknown NOS: {name}");
-        std::process::exit(1);
-    };
     let home = std::env::home_dir().unwrap_or_default().join(".srpls");
-    let serving = std::thread::Builder::new().stack_size(STACK).spawn(move || serve(nos, home, io::stdin().lock(), io::stdout().lock()));
-    let served = serving.and_then(|thread| thread.join().unwrap_or_else(|_| Err(io::Error::other("the server panicked"))));
-    if let Err(error) = served {
-        eprintln!("srpls: {error}");
-        std::process::exit(1);
+    // `validate` ends with 2 when it could not check the config.
+    let failed = if cli.command.is_some() { 2 } else { 1 };
+    let run: Box<dyn FnOnce() -> io::Result<i32> + Send> = match (cli.command, cli.nos) {
+        (Some(Command::Validate { nos, config_file, version, model_dir, no_download }), _) => {
+            let name = config_file.to_string_lossy();
+            let named = [(".sros.cfg", Nos::Sros), (".srl.cfg", Nos::Srlinux)].into_iter().find(|(end, _)| name.ends_with(end));
+            let Some(nos) = nos.or(named.map(|(_, nos)| nos)) else {
+                eprintln!("error: the name of the config does not end in .sros.cfg or .srl.cfg: give --nos");
+                std::process::exit(2)
+            };
+            let options = validate::Options { nos, file: config_file, version, model_dir, download: !no_download, home };
+            Box::new(move || Ok(validate::run(&options, &mut io::stdout().lock())))
+        }
+        (None, Some(nos)) => Box::new(move || serve(nos, home, io::stdin().lock(), io::stdout().lock()).map(|()| 0)),
+        // Without a command, `--nos` is required.
+        (None, None) => return,
+    };
+    // The stack of the main thread is too small for either.
+    let ran = std::thread::Builder::new().stack_size(STACK).spawn(run);
+    match ran.and_then(|thread| thread.join().unwrap_or_else(|_| Err(io::Error::other("srpls panicked")))) {
+        Ok(code) => std::process::exit(code),
+        Err(error) => {
+            eprintln!("srpls: {error}");
+            std::process::exit(failed);
+        }
     }
 }
 
@@ -459,13 +509,18 @@ fn main() {
 mod tests {
     use super::*;
 
-    /// What the server says in a session of these messages, with models of the test schema
-    /// for SR Linux 1.0.0 and none for SR OS.
-    fn session(nos: Nos, name: &str, messages: &[Value]) -> Vec<Value> {
+    /// A home with models of the test schema for SR Linux 1.0.0, and none for SR OS.
+    fn home(name: &str) -> PathBuf {
         let home = std::env::temp_dir().join(format!("srpls-test-{}-{name}", std::process::id()));
         let models = home.join("srlinux/yang/srlinux_1.0.0");
         std::fs::create_dir_all(&models).unwrap();
         std::fs::write(models.join("srl_nokia-test.yang"), testing::MODULE).unwrap();
+        home
+    }
+
+    /// What the server says in a session of these messages.
+    fn session(nos: Nos, name: &str, messages: &[Value]) -> Vec<Value> {
+        let home = home(name);
         let (mut input, mut output) = (Vec::new(), Vec::new());
         messages.iter().for_each(|message| write(&mut input, &message.to_string()).unwrap());
         serve(nos, home.clone(), input.as_slice(), &mut output).unwrap();
@@ -605,6 +660,75 @@ mod tests {
         assert_eq!(answer(3)["result"][0]["children"][0]["children"][0]["children"][0]["label"], "1/1/1");
         assert_eq!(answer(4)["error"]["message"], "no SR OS YANG models");
         assert_eq!(answer(5)["result"], json!([]));
+    }
+
+    /// The next of a fixed run of numbers, so that a failure comes again in every run.
+    fn next(seed: &mut u64) -> usize {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        *seed as usize
+    }
+
+    /// The text with up to four pieces put in, cut out or doubled.
+    fn damaged(text: &str, seed: &mut u64) -> String {
+        const PIECES: [&str; 14] = ["{", "}", "[", "]", "\"", "\n", "\r\n", " ", "\t", "/", "#", "é", "exit", "configure"];
+        let boundary = |text: &str, mut at: usize| {
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
+        let mut text = text.to_owned();
+        for _ in 0..1 + next(seed) % 4 {
+            let from = boundary(&text, next(seed) % (text.len() + 1));
+            let to = boundary(&text, (from + next(seed) % 24).min(text.len()));
+            match next(seed) % 3 {
+                0 => text.insert_str(from, PIECES[next(seed) % PIECES.len()]),
+                1 => text.replace_range(from..to, ""),
+                _ => {
+                    let again = text[from..to].to_owned();
+                    text.insert_str(from, &again);
+                }
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn nothing_panics_on_a_damaged_document() {
+        const ROUNDS: usize = 400;
+        let srlinux = [
+            BRACE,
+            "# version=1.0.0 platform=7220-IXR-D3L\ninterface ethernet-1/1 {\n    description \"two\nlines é\"\n    ratio 1.25\n    ethernet {\n        lanes [\n            1\n            2\n        ]\n    }\n    subinterface 1 vlan 10 {\n    }\n}\ninterface lag1 {\n    flag true\n}\n",
+            "# version=1.0.0\n/interface ethernet-1/1 mtu 9000\n/interface ethernet-1/1 ethernet port-speed \"100G\"\nset / interface ethernet-1/2 subinterface 1 vlan 10\n",
+        ];
+        let sros = [
+            "configure {\n    system {\n        name \"r1\"\n    }\n    port 1/1/1 {\n        description \"to [r2]\"\n        ethernet {\n            lanes [\n                1\n                2\n            ]\n        }\n    }\n}\n",
+            "/configure system name \"r1\"\n/configure port 1/1/1 admin-state enable\n",
+            "configure\n    system\n        name \"r1\"\n    exit\n    port 1/1/1\n        description \"to r2\"\n        ethernet\n            mtu 9000\n        exit\n        no shutdown\n    exit\nexit all\n",
+        ];
+        let mut seed = 0x9E37_79B9_7F4A_7C15;
+        for (nos, name, texts) in [(Nos::Srlinux, "damaged-srlinux", srlinux), (Nos::Sros, "damaged-sros", sros)] {
+            let home = home(name);
+            let mut server = Server { nos, home: home.clone(), out: io::sink(), failed: None, docs: HashMap::new(), default_version: String::new(), models: HashMap::new(), dirs: HashMap::new() };
+            for round in 0..ROUNDS {
+                let text = damaged(texts[round % texts.len()], &mut seed);
+                let (line, character) = (next(&mut seed) % 20, next(&mut seed) % 50);
+                let at = json!({"textDocument": {"uri": "a"}, "position": {"line": line, "character": character}});
+                let mut messages = vec![json!({"method": "textDocument/didOpen", "params": {"textDocument": {"uri": "a", "languageId": nos.name(), "text": text}}})];
+                let requests = ["completion", "hover", "documentSymbol", "foldingRange", "semanticTokens/full", "formatting"];
+                messages.extend(requests.map(|method| json!({"id": 1, "method": format!("textDocument/{method}"), "params": at})));
+                let commands = [("convert", json!(["a", text, line])), ("documentPaths", json!(["a", text])), ("inventory", json!(["a", text])), ("gotoPath", json!(["a", text, "/interface ethernet-1/1 mtu"])), ("classicToMd", json!([text])), ("statePaths", json!(["a", text, line]))];
+                messages.extend(commands.map(|(name, arguments)| command(1, &format!("srpls.{name}"), arguments)));
+                for message in &messages {
+                    let method = message["method"].as_str().unwrap();
+                    let handled = catch_unwind(AssertUnwindSafe(|| server.handle(method, message)));
+                    assert!(handled.is_ok(), "{} panicked on {text:?}", message["params"]["command"].as_str().unwrap_or(method));
+                }
+            }
+            std::fs::remove_dir_all(&home).unwrap();
+        }
     }
 
     #[test]

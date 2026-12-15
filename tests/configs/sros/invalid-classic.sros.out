@@ -1,0 +1,2 @@
+tests/configs/sros/invalid-classic.sros.cfg:6:9: warning: Unknown classic command: bogus
+tests/configs/sros/invalid-classic.sros.cfg:13:13: warning: Doesn't match the syntax: address <ip-address[/mask]> [<netmask>] [broadcast {all-ones|host-ones}] [track-srrp <srrp-instance>] [tag <[1..4294967295]>]

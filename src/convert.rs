@@ -109,6 +109,10 @@ fn split(body: &str, root: Option<Node>) -> (Vec<String>, String) {
     let (mut blocks, mut rest) = (Vec::new(), body.trim());
     while !rest.is_empty() {
         let (token, after) = next_token(rest);
+        if matches!(token, "{" | "}") {
+            rest = after;
+            continue;
+        }
         let Some(entry) = config_child(current, token) else { break };
         match entry.kind() {
             NodeKind::List => {
@@ -158,7 +162,7 @@ pub fn unflatten(nos: Nos, text: &str, root: Option<Node>) -> String {
         if trimmed.is_empty() || nos.is_comment(trimmed) {
             continue;
         }
-        let Some(body) = trimmed.strip_prefix("set / ").or_else(|| trimmed.strip_prefix('/')) else { continue };
+        let Some(body) = nos.flat_body(trimmed) else { continue };
         // A string may run over the next lines, to the one with the closing quote.
         let mut body = body.trim().to_owned();
         if body.matches('"').count() % 2 != 0 {
@@ -225,6 +229,7 @@ mod tests {
     fn a_document_is_flattened_and_back() {
         assert_eq!(flatten(Nos::Srlinux, BRACE), FLAT);
         assert_eq!(unflatten(Nos::Srlinux, FLAT, Some(schema().root())), BRACE);
+        assert_eq!(unflatten(Nos::Sros, "/{ interface x }\n", Some(schema().root())), "interface x {\n}\n");
         assert_eq!(flatten(Nos::Sros, "a {\n    b \"x\" { }\n    persistent-indices {\n        c {\n        }\n    }\n}\n"), "/a b \"x\"\n");
         assert_eq!(flatten(Nos::Sros, "# only\n"), "# only\n");
     }

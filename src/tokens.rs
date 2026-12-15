@@ -48,6 +48,9 @@ impl Encoder {
             Some(token)
         }
         while let Some(token) = next(&mut rest, &mut limit) {
+            if matches!(token, "{" | "}") {
+                continue;
+            }
             let Some(entry) = config_child(current, token) else {
                 self.add(number, line, token, VALUE);
                 continue;
@@ -71,10 +74,9 @@ impl Encoder {
         }
     }
 
-    /// A flat line up to byte `end`: its path from the root after `/` or `set / `.
-    fn flat(&mut self, number: usize, line: &str, end: usize, root: Node) {
-        let trimmed = line.trim_start();
-        let Some(body) = trimmed.strip_prefix("set / ").or_else(|| trimmed.strip_prefix('/')) else { return };
+    /// A flat line up to byte `end`: its path from the root.
+    fn flat(&mut self, nos: Nos, number: usize, line: &str, end: usize, root: Node) {
+        let Some(body) = nos.flat_body(line.trim_start()) else { return };
         let body = &body[..body.len().saturating_sub(line.len() - end)];
         self.path(number, line, body, root, usize::MAX);
     }
@@ -142,7 +144,7 @@ pub fn tokens(nos: Nos, text: &str, root: Option<Node>) -> Vec<u32> {
             continue;
         }
         match line_at(&parsed, number) {
-            _ if format == Format::Flat => encoder.flat(number, line, end, root),
+            _ if format == Format::Flat => encoder.flat(nos, number, line, end, root),
             Some(parsed) => encoder.brace(number, parsed, end, root),
             None => {}
         }

@@ -135,10 +135,10 @@ impl Node {
     }
 }
 
-/// What a classic document says that the command tree of its release does not have: commands
-/// that do not exist where they are used, and parameters that no syntax form takes.
-pub fn check(nos: Nos, text: &str) -> Vec<Diag> {
-    let tree = release(&nos.version(text)).kid("tree");
+/// What a classic document says that the command tree of the release of `version` does not
+/// have: commands that do not exist where they are used, and parameters that no syntax form takes.
+pub fn check(nos: Nos, text: &str, version: &str) -> Vec<Diag> {
+    let tree = release(version).kid("tree");
     let mut out = Vec::new();
     // The open blocks: their indentation and their command, which under an unknown command is
     // not known either.
@@ -450,7 +450,7 @@ exit all
             ("23.10.R1", vec!["evpn-neighbor-synchronization"]),
         ] {
             let banner = if version.is_empty() { String::new() } else { format!("# TiMOS-B-{version} both/x86_64 Nokia 7750 SR\n") };
-            let found: Vec<String> = check(Nos::Sros, &format!("{banner}{text}")).iter().map(|diag| diag.message.replace("Unknown classic command: ", "")).collect();
+            let found: Vec<String> = crate::check::document(Nos::Sros, &format!("{banner}{text}"), None).iter().map(|diag| diag.message.replace("Unknown classic command: ", "")).collect();
             assert_eq!(found, unknown, "{version}");
         }
     }

@@ -1,0 +1,8 @@
+tests/configs/sros/invalid-md.sros.cfg:5:21: error: Invalid value 'enabel'; expected one of: disable, enable
+tests/configs/sros/invalid-md.sros.cfg:9:17: error: Value '99999' is out of range for uint32 (512..9800)
+tests/configs/sros/invalid-md.sros.cfg:13:27: error: Value '4294967296' is out of range for uint32 (1..4294967295)
+tests/configs/sros/invalid-md.sros.cfg:17:29: error: Value '10.0.0.300' does not match the patterns of 'ipv4-unicast-address'
+tests/configs/sros/invalid-md.sros.cfg:18:35: error: Value '33' is out of range for uint32 (0..32)
+tests/configs/sros/invalid-md.sros.cfg:25:30: error: Invalid value 'maybe'; expected 'true' or 'false'
+tests/configs/sros/invalid-md.sros.cfg:29:9: error: Unknown path element 'bogus'
+tests/configs/sros/invalid-md.sros.cfg:34:9: error: Unknown path element 'nope'

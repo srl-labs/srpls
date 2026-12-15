@@ -24,7 +24,7 @@ pub struct Diag {
 pub fn document(nos: Nos, text: &str, root: Option<Node>) -> Vec<Diag> {
     let format = nos.format(text);
     if format == Format::Classic {
-        return classic::check(nos, text);
+        return classic::check(nos, text, &nos.version(text));
     }
     let found = structure(nos, text, format);
     let Some(root) = root.filter(|_| found.is_empty()) else { return found };
@@ -74,7 +74,8 @@ fn structure(nos: Nos, text: &str, format: Format) -> Vec<Diag> {
         in_string = quoted;
         let opens = braces.iter().filter(|brace| brace.1 == b'{').count();
         if format == Format::Flat {
-            if opens > 0 || trimmed == "}" {
+            // SR OS prints an entry with nothing in it as `/configure { lag "x" port 1/1/c1/1 }`.
+            if 2 * opens != braces.len() {
                 out.push(error(number, 0, line.len(), "Brace-style syntax not allowed in flat-format file".to_owned()));
             }
             continue;
@@ -314,6 +315,8 @@ interface ethernet-9/1 {
         let schema = schema();
         let root = Some(schema.root());
         assert_eq!(messages(Nos::Srlinux, "/interface x {\n}\n", root), ["0:0-14 Brace-style syntax not allowed in flat-format file", "1:0-1 Brace-style syntax not allowed in flat-format file"]);
+        // An entry with nothing in it is in braces within its flat line, and is checked as any other.
+        assert_eq!(messages(Nos::Sros, "/{ interface x }\n/{ interface x bogus }\n", root), ["1:15-20 Unknown path element 'bogus'"]);
         assert_eq!(messages(Nos::Srlinux, "interface ethernet-1/1 {\n/bogus\n}\n", root), ["1:0-6 Flat-style path not allowed in brace-format file"]);
         assert_eq!(messages(Nos::Srlinux, "interface ethernet-1/1 {\n    bogus {\n}\n", root), ["1:10-11 Missing closing '}' for 'bogus'"]);
         assert_eq!(messages(Nos::Srlinux, "interface ethernet-1/1 {\n    ethernet\n    }\n}\n", None), ["2:4-5 Unmatched '}' — did 'ethernet' lose its opening '{'?"]);

@@ -19,7 +19,7 @@ static TIMOS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"TiMOS-[A-Z]-(\d+\.
 /// far below it. It bounds the memory and the recursion a document of endless nesting takes.
 pub const MAX_DEPTH: usize = 256;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
 pub enum Nos {
     Sros,
     Srlinux,
@@ -189,10 +189,6 @@ pub fn schema_path(node: Node) -> String {
 }
 
 impl Nos {
-    pub fn named(name: &str) -> Option<Nos> {
-        [Nos::Sros, Nos::Srlinux].into_iter().find(|nos| nos.name() == name)
-    }
-
     pub fn name(self) -> &'static str {
         match self {
             Nos::Sros => "sros",
@@ -316,6 +312,12 @@ impl Nos {
         }
     }
 
+    /// The path of a flat line: what it has after `/` or `set / `. SR OS prints the lines of
+    /// `admin show configuration flat` with neither, from `configure` on.
+    pub fn flat_body(self, line: &str) -> Option<&str> {
+        line.strip_prefix("set / ").or_else(|| line.strip_prefix('/')).or_else(|| Some(line).filter(|line| self == Nos::Sros && line.starts_with("configure ")))
+    }
+
     pub fn format(self, text: &str) -> Format {
         let Some(first) = text.split('\n').map(str::trim).find(|line| !line.is_empty() && !self.is_comment(line)) else {
             return Format::Flat;
@@ -324,6 +326,8 @@ impl Nos {
             Format::Flat
         } else if self == Nos::Sros && self.is_classic(text) {
             Format::Classic
+        } else if self.flat_body(first).is_some() && !first.ends_with('{') {
+            Format::Flat
         } else {
             Format::Brace
         }
@@ -472,7 +476,8 @@ impl Nos {
         (out, stack)
     }
 
-    /// The lines of a flat document: each is a whole path from the root, after `/` or `set / `.
+    /// The lines of a flat document: each is a whole path from the root. SR OS prints an entry
+    /// with nothing in it in braces, `/configure { lag "x" port 1/1/c1/1 }`: they are not of the path.
     fn flat<'a>(self, text: &'a str, root: Option<Node>) -> Vec<Line<'a>> {
         // Each line with the byte it starts at.
         let mut at = 0;
@@ -491,7 +496,7 @@ impl Nos {
             if trimmed.is_empty() || self.is_comment(trimmed) {
                 continue;
             }
-            let Some(mut body) = trimmed.strip_prefix("set / ").or_else(|| trimmed.strip_prefix('/')) else { continue };
+            let Some(mut body) = self.flat_body(trimmed) else { continue };
             // A string may run over the next lines, to the one with the closing quote.
             if body.matches('"').count() % 2 != 0 {
                 let from = start + (line.len() - line.trim_start().len()) + (trimmed.len() - body.len());
@@ -510,7 +515,8 @@ impl Nos {
             }
             let Some(root) = root else {
                 let cut = body.find(" [").into_iter().chain(body.find('"')).min().unwrap_or(body.len());
-                let tokens = tokens(&body[..cut]);
+                let mut tokens = tokens(&body[..cut]);
+                tokens.retain(|token| !matches!(*token, "{" | "}"));
                 if !tokens.is_empty() {
                     out.push(Line { number, text: line, tokens, parent_depth: 0, leaf_name: "", leaf_value: "" });
                 }
@@ -523,8 +529,11 @@ impl Nos {
                     leaf_value = rest;
                     break;
                 }
-                tokens.push(token);
                 rest = after;
+                if matches!(token, "{" | "}") {
+                    continue;
+                }
+                tokens.push(token);
                 let Some(entry) = config_child(current, token) else {
                     leaf_value = rest;
                     break;
@@ -731,8 +740,8 @@ exit all"#;
     #[test]
     fn formats_are_told_apart() {
         assert_eq!(Nos::Sros.format(CLASSIC), Format::Classic);
-        // Output of `info flat` has no `exit`.
-        assert_eq!(Nos::Sros.format("configure card 1 card-type iom-1\nconfigure { lag \"lag-1\" port 1/1/c3/1 }"), Format::Brace);
+        // Output of `info flat` starts each line at `configure`.
+        assert_eq!(Nos::Sros.format("configure card 1 card-type iom-1\nconfigure { lag \"lag-1\" port 1/1/c3/1 }"), Format::Flat);
         assert_eq!(Nos::Sros.format("configure {\n    system {\n    }\n}"), Format::Brace);
         // A comment or an echo that ends in a brace opens no block.
         let commented = "# TiMOS-B-26.7.R1\n#--- section {\nconfigure\n    echo \"System {\"\n    system\n    exit\nexit all\n";

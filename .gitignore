@@ -3,5 +3,6 @@ target
 *.py
 *.zip
 *.cfg
+!tests/configs/**/*.cfg
 *.deb
 *.rpm
