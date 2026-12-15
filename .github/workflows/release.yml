@@ -17,10 +17,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
         with:
-          go-version-file: go.mod
+          version: 0.17.0
 
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v6

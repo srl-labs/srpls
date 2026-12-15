@@ -8,17 +8,13 @@ on:
 
 jobs:
   ci:
-    name: Lint & Build
+    name: Lint & Test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
       - name: Lint
-        uses: golangci/golangci-lint-action@v7
+        run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Build
-        run: go build ./...
+      - name: Test
+        run: cargo test --locked

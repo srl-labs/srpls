@@ -1,10 +1,14 @@
-.PHONY: lint build install
+.PHONY: lint test build install
 
 lint:
-	docker run --rm -v $(CURDIR):/app -w /app golangci/golangci-lint:latest golangci-lint run --fix ./...
+	cargo clippy --all-targets -- -D warnings
+
+test:
+	cargo test
 
 build:
-	go build -o bin/srpls .
+	cargo build --release
 
-install:
-	go build -o $(HOME)/.srpls/srpls .
+install: build
+	mkdir -p $(HOME)/.srpls
+	install -m 755 target/release/srpls $(HOME)/.srpls/srpls

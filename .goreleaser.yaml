@@ -1,17 +1,22 @@
 version: 2
 
+before:
+  hooks:
+    - rustup default stable
+    - cargo install --locked cargo-zigbuild
+
 builds:
-  - env:
-      - CGO_ENABLED=0
-    goos:
-      - linux
-      - darwin
-      - windows
-    goarch:
-      - amd64
-      - arm64
-    ldflags:
-      - -s -w -X main.version={{ .Version }}
+  - builder: rust
+    # The Linux binaries are static, to run on any distribution.
+    targets:
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-musl
+      - x86_64-apple-darwin
+      - aarch64-apple-darwin
+      - x86_64-pc-windows-gnu
+      - aarch64-pc-windows-gnullvm
+    env:
+      - SRPLS_VERSION={{ .Version }}
     binary: srpls
 
 archives:
