@@ -16,6 +16,9 @@ const SNIPPET: u8 = 15;
 const ENUM_MEMBER: u8 = 20;
 
 const MAX_NUMBERS: i128 = 10_000;
+
+/// The most numbers that one answer has. The client asks again as more of the number is typed.
+const MAX_LISTED: usize = 256;
 const OPERATOR: u8 = 24;
 
 /// Where a path of tokens leads from a node: the node whose children can follow, which is none
@@ -72,24 +75,26 @@ pub fn complete(nos: Nos, text: &str, root: Node, number: usize, at: usize) -> V
             BaseType::Union => return ty.members().for_each(|member| of_type(member, prefix, item, out)),
             _ => {}
         }
-        let count: i128 = ty.range().iter().map(|(low, high)| high - low + 1).sum();
-        if ty.base() != BaseType::Decimal64 && (1..=MAX_NUMBERS).contains(&count) {
-            let numbers = ty.range().iter().flat_map(|&(low, high)| low..=high).map(|number| number.to_string());
-            for (place, number) in numbers.enumerate().filter(|(_, number)| number.starts_with(prefix)) {
-                let mut value = item(&number, VALUE, number.clone());
-                // Clients sort by text, which puts 10 before 9.
-                value["sortText"] = json!(format!("{place:05}"));
-                out.push(value);
-            }
-            return;
-        }
         use BaseType::*;
         let named = ty.name() != ty.base().name() || matches!(ty.base(), String | Int8 | Int16 | Int32 | Int64 | Uint8 | Uint16 | Uint32 | Uint64 | Decimal64 | Binary | LeafRef | Empty);
         let label = format!("<{}>", ty.name());
         if named && label.starts_with(prefix) {
             let mut hint = item(&label, SNIPPET, if is_string(ty) { "\"\" ".to_owned() } else { std::string::String::new() });
             (hint["detail"], hint["filterText"], hint["sortText"]) = (json!(format!("Type: {}", ty.name())), json!(label), json!("0"));
+            if !ty.range().is_empty() {
+                hint["detail"] = json!(format!("Type: {}, {}", ty.name(), crate::check::ranges(ty)));
+            }
             out.push(hint);
+        }
+        let count: i128 = ty.range().iter().map(|(low, high)| high - low + 1).sum();
+        if ty.base() != Decimal64 && count <= MAX_NUMBERS {
+            let numbers = ty.range().iter().flat_map(|&(low, high)| low..=high).map(|number| number.to_string());
+            for (place, number) in numbers.enumerate().filter(|(_, number)| number.starts_with(prefix)).take(MAX_LISTED) {
+                let mut value = item(&number, VALUE, number.clone());
+                // Clients sort by text, which puts 10 before 9.
+                value["sortText"] = json!(format!("{place:05}"));
+                out.push(value);
+            }
         }
     }
     // The values of a leaf, those that the schema does not list first.
@@ -141,7 +146,7 @@ pub fn complete(nos: Nos, text: &str, root: Node, number: usize, at: usize) -> V
 
     let path = last.map(schema_path).unwrap_or_default();
     let (hints, detail) = (nos.hints(&path, text), nos.hint_detail(&path, text));
-    Value::Array(match (last, after) {
+    let items = match (last, after) {
         (Some(leaf), _) if is_leaf(leaf) => values(Some(leaf), &hints, detail, leaf.ty().is_some_and(is_string)),
         (Some(list), None) if list.kind() == NodeKind::List => {
             // The key that is being typed: the value of the first, then the name and the value
@@ -168,7 +173,11 @@ pub fn complete(nos: Nos, text: &str, root: Node, number: usize, at: usize) -> V
             out
         }
         (_, after) => keywords(after.unwrap_or(children)),
-    })
+    };
+    match items.len() {
+        0..MAX_LISTED => Value::Array(items),
+        _ => json!({"isIncomplete": true, "items": items}),
+    }
 }
 
 /// The word at byte `at` of a line, without its quotes, and where it is. Spaces and braces
@@ -234,7 +243,7 @@ mod tests {
 
     fn labels(nos: Nos, text: &str, number: usize, at: usize) -> Vec<String> {
         let items = complete(nos, text, schema().root(), number, at);
-        items.as_array().map_or_else(Vec::new, |items| items.iter().map(|item| item["label"].as_str().unwrap().to_owned()).collect())
+        items.get("items").unwrap_or(&items).as_array().map_or_else(Vec::new, |items| items.iter().map(|item| item["label"].as_str().unwrap().to_owned()).collect())
     }
 
     #[test]
@@ -247,11 +256,13 @@ mod tests {
         // The name of the second key, then its value.
         assert_eq!(labels(nos, text, 6, 19), ["vlan"]);
         let vlans = labels(nos, "interface x {\n    subinterface 1 vlan \n", 1, 24);
-        assert_eq!((vlans.len(), &vlans[0], &vlans[4093..]), (4095, &"1".to_owned(), &["4094".to_owned(), "<vlan>".to_owned()][..]));
+        assert_eq!((vlans.len(), &vlans[..2], &vlans[256..]), (258, &["<uint16>".to_owned(), "1".to_owned()][..], &["256".to_owned(), "<vlan>".to_owned()][..]));
         // A longer range is not listed.
         assert_eq!(labels(nos, "interface x {\n    subinterface \n", 1, 17), ["0", "<uint32>", "<index>"]);
         assert_eq!(labels(nos, text, 7, 9), ["true", "false"]);
-        assert_eq!(labels(nos, text, 8, 8).len(), 8001);
+        // A long list is cut, and the rest of it comes as more is typed.
+        let mtu = complete(nos, text, schema().root(), 8, 8);
+        assert_eq!((&mtu["isIncomplete"], &mtu["items"][0]["detail"]), (&json!(true), &json!("Type: uint16, 1500..9500")));
         assert_eq!(labels(nos, "interface x {\n    mtu 950\n", 1, 11), ["9500"]);
         // The interfaces of the platform come before what the type of the key says.
         let keys = labels(nos, text, 10, 10);
@@ -275,7 +286,7 @@ mod tests {
         assert_eq!(labels(nos, "/interface x m", 0, 14), ["mtu"]);
         // In the brackets of a leaf-list its values, and nothing after them.
         let list = "/interface x ethernet lanes [ 1 25 ] ";
-        assert_eq!([30, 32, 34, 37].map(|at| labels(nos, list, 0, at).len()), [256, 256, 7, 0]);
+        assert_eq!([30, 32, 34, 37].map(|at| labels(nos, list, 0, at).len()), [257, 257, 7, 0]);
         assert_eq!(complete(nos, list, schema().root(), 0, 34)[0]["textEdit"]["range"]["start"]["character"], 32);
         // A string key of SR OS is written in quotes.
         let name = &complete(Nos::Sros, "/interface ", schema().root(), 0, 11)[0];
