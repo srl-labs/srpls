@@ -388,6 +388,9 @@ pub struct Member {
     /// The lengths that a prefix in it may have: `longer`, `24..32`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lengths: Option<String>,
+    /// `true` for a `prefix-exclude`: the list does not hold what is in it. Absent for the others.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<bool>,
     pub line: usize,
 }
 

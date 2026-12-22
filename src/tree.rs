@@ -161,6 +161,9 @@ pub const OBJECTS: [(&str, Option<State>); 23] = [
 const CONTAINERS: [&str; 14] =
     ["service", "mirror", "port-xc", "segment-routing", "segment-routing-v6", "micro-segment", "ethernet", "ipv4", "primary", "connector", "prefix", "far-end", "bgp-evpn", "bgp-ipvpn"];
 
+/// The words after the key of a classic block that have no value.
+const FLAGS: [&str; 10] = ["create", "m-vpls", "b-vpls", "i-vpls", "etree", "vc-switching", "test", "flexible-cross-connect", "mpls", "gre"];
+
 /// The values of a setting: `"a b"`, `[a b]`, or a word each, over as many lines as they take.
 fn values(text: &str) -> Vec<Cow<'_, str>> {
     let text = text.trim();
@@ -377,7 +380,11 @@ impl<'a> Tree<'a> {
         id
     }
 
+    /// Takes a setting into a block. One with a single value that is set again has the last.
     fn leaf(&mut self, block: usize, name: &'a str, value: &'a str, schema: Option<Node<'a>>, line: usize) {
+        if schema.is_some_and(|schema| schema.kind() == NodeKind::Leaf) {
+            self.blocks[block].leaves.retain(|leaf| leaf.name != name);
+        }
         self.blocks[block].leaves.push(Leaf { name, no: false, values: values(value), line, schema });
     }
 
@@ -484,8 +491,10 @@ impl<'a> Tree<'a> {
         }
         self.lines.extend([(block.start, at), (block.end, at)]);
         if at != ROOT {
-            for pair in args.get(1..).unwrap_or_default().chunks(2) {
-                self.leaf(at, pair[0], pair.get(1).copied().unwrap_or(""), None, block.start);
+            let mut words = args.iter().skip(1).copied();
+            while let Some(name) = words.next() {
+                let value = if FLAGS.contains(&name) { "" } else { words.next().unwrap_or("") };
+                self.leaf(at, name, value, None, block.start);
             }
             for &(line, name, value) in &block.leaves {
                 let (no, name, value) = match (name, next_token(value)) {
@@ -667,7 +676,9 @@ impl<'t> Block<'t> {
     }
 
     pub fn leaf(self, name: &str) -> Option<&'t Leaf<'t>> {
-        self.leaves().iter().find(|leaf| leaf.name == name && !leaf.no)
+        let is = |leaf: &&Leaf| leaf.name == name && !leaf.no;
+        // Without a schema a flat document may have it several times, and the last one counts.
+        if self.tree.needs_model() { self.leaves().iter().rfind(is) } else { self.leaves().iter().find(is) }
     }
 
     /// The value of a setting, if it has one.

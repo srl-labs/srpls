@@ -312,3 +312,40 @@ exit all
     assert_eq!(found["services"]["blue"]["range"], json!({"line": 6, "endLine": 7}));
     assert_eq!(found["interfaces"]["red/a"]["addresses"], json!(["10.0.0.1/24"]));
 }
+
+/// The last of several lines that set the same thing counts, also without a schema.
+#[test]
+fn the_last_setting_counts() {
+    let found = model(Nos::Sros, "/configure router \"Base\" autonomous-system 1\n/configure router \"Base\" autonomous-system 2\n");
+    assert_eq!(found["routers"]["Base"]["autonomousSystem"], "2");
+}
+
+#[test]
+fn a_list_may_exclude_prefixes() {
+    let md = "configure {\n filter {\n  match-list {\n   ip-prefix-list \"a\" {\n    prefix 10.0.0.0/8 {\n    }\n    prefix-exclude 10.1.0.0/16 {\n    }\n   }\n  }\n }\n}\n";
+    let classic = "configure\n    filter\n        match-list\n            ip-prefix-list \"a\" create\n                prefix 10.0.0.0/8\n                prefix-exclude 10.1.0.0/16\n            exit\n        exit\n    exit\nexit all\n";
+    for text in [md, classic] {
+        let found = anywhere(model(Nos::Sros, text));
+        assert_eq!(found["lists"]["match-list ip-prefix-list a"]["members"], json!([{"value": "10.0.0.0/8"}, {"value": "10.1.0.0/16", "exclude": true}]));
+    }
+}
+
+/// MD-CLI keys a service by its name, which is no number for it.
+#[test]
+fn a_service_has_the_id_that_it_is_given() {
+    let id = |text: &str, key: &str| model(Nos::Sros, text)["services"][key]["serviceId"].clone();
+    assert_eq!(id("configure {\n service {\n  vprn \"x\" {\n   customer \"1\"\n  }\n }\n}\n", "x"), Value::Null);
+    assert_eq!(id("configure\n    service\n        vprn 7 name \"x\" customer 1 create\n        exit\n    exit\nexit all\n", "x"), "7");
+}
+
+#[test]
+fn classic_flags_have_no_value() {
+    let found = model(Nos::Sros, "configure\n    service\n        vpls 300 customer 1 m-vpls b-vpls name \"bv\" create\n        exit\n    exit\nexit all\n");
+    assert_eq!(found["services"]["bv"]["variants"], json!(["b-vpls", "m-vpls"]));
+}
+
+#[test]
+fn classic_ntp_servers_have_an_address() {
+    let found = anywhere(model(Nos::Sros, "configure\n    system\n        time\n            ntp\n                server 10.0.0.1 version 4 prefer\n                server router \"management\" 10.0.0.2\n                no shutdown\n            exit\n        exit\n    exit\nexit all\n"));
+    assert_eq!(found["system"]["ntpServers"], json!([{"address": "10.0.0.1", "prefer": true, "state": "up"}, {"address": "10.0.0.2", "prefer": false, "state": "up"}]));
+}

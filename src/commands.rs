@@ -126,10 +126,11 @@ impl<W: Write> Server<W> {
                 let tree = Tree::new(nos, &doc.text, model.as_ref().map(|model| model.schema.root()));
                 // Of the blocks on one line, the last is the innermost.
                 let named = tree.lines().filter(|(line, _)| *line == number).last().map(|(_, block)| block);
-                // A blank line or a comment is in the smallest block around it.
+                // A blank line or a comment is in the smallest block around it, and of those that one
+                // line opens (`protocols bgp {`) in the innermost, which comes last.
                 let around = || {
                     let spans = |block: &Block| (block.range().line..=block.range().end_line).contains(&number);
-                    tree.all().filter(spans).min_by_key(|block| block.range().end_line - block.range().line)
+                    tree.all().filter(spans).min_by_key(|block| (block.range().end_line - block.range().line, std::cmp::Reverse(block.id)))
                 };
                 Ok(json!(named.or_else(around).and_then(Block::config_path)))
             }

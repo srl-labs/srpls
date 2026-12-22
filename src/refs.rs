@@ -167,7 +167,10 @@ pub fn link(tree: &mut Tree) {
         linker.leafrefs();
     }
     match linker.tree.nos {
-        Nos::Sros => linker.names(),
+        Nos::Sros => {
+            linker.names();
+            linker.classic_match_lists();
+        }
         Nos::Srlinux => linker.subinterfaces(),
     }
     // The paths of a group are its own, and its keys may be patterns: what it lacks is not known.
@@ -198,14 +201,20 @@ fn takes_parameters(leaf: Node) -> bool {
 /// The policies that a value names: `export-a`, or those of an expression, which the MD-CLI writes
 /// as `[export-a] AND NOT [export-b]` and the classic CLI as `export-a and not export-b`.
 fn policies<'a>(value: &Cow<'a, str>, classic: bool) -> Vec<Cow<'a, str>> {
-    let Cow::Borrowed(text) = *value else { return vec![value.clone()] };
+    match value {
+        Cow::Borrowed(text) => named_policies(text, classic).into_iter().map(Cow::Borrowed).collect(),
+        Cow::Owned(text) => named_policies(text, classic).into_iter().map(|name| Cow::Owned(name.to_owned())).collect(),
+    }
+}
+
+fn named_policies(text: &str, classic: bool) -> Vec<&str> {
     let word = |word: &&str| !word.is_empty() && !["and", "or", "not"].iter().any(|operator| word.eq_ignore_ascii_case(operator));
     if text.contains('[') {
-        text.split('[').skip(1).filter_map(|part| part.split_once(']')).map(|(name, _)| Cow::Borrowed(name.trim())).collect()
+        text.split('[').skip(1).filter_map(|part| part.split_once(']')).map(|(name, _)| name.trim()).collect()
     } else if classic && [" and ", " or ", "not "].iter().any(|operator| text.to_ascii_lowercase().contains(operator)) {
-        text.split([' ', '(', ')']).filter(word).map(Cow::Borrowed).collect()
+        text.split([' ', '(', ')']).filter(word).collect()
     } else {
-        vec![value.clone()]
+        vec![text]
     }
 }
 
@@ -536,6 +545,27 @@ impl<'a> Linker<'_, 'a> {
                 (None, Some(kind)) if names_list && !value.contains('@') && !value.is_empty() => self.lacks(from, leaf, value, vec!["policy-options", kind]),
                 (None, _) if classic && leaf == "customer" && around == "service" => self.lacks(from, leaf, value, vec!["service", "customer"]),
                 (to, _) => self.add(from, to, leaf, &value, false),
+            }
+        }
+    }
+
+    /// Classic filters name a list after its kind: `src-ip ip-prefix-list "x"`.
+    fn classic_match_lists(&mut self) {
+        if self.tree.format != Format::Classic {
+            return;
+        }
+        let mut found: Vec<(usize, &'a str, &'a str, Cow<'a, str>)> = Vec::new();
+        for (id, block) in self.tree.blocks.iter().enumerate().skip(1) {
+            for leaf in block.leaves.iter().filter(|leaf| !leaf.no && matches!(leaf.name, "src-ip" | "dst-ip")) {
+                if let [Cow::Borrowed(kind @ ("ip-prefix-list" | "ipv6-prefix-list")), name, ..] = &leaf.values[..] {
+                    found.push((id, leaf.name, kind, name.clone()));
+                }
+            }
+        }
+        for (from, leaf, kind, name) in found {
+            match self.tree.find(&[("filter", ""), ("match-list", ""), (kind, &name)]) {
+                Some(to) => self.add(from, Some(to), leaf, &name, false),
+                None => self.lacks(from, leaf, name, vec!["filter", "match-list", kind]),
             }
         }
     }

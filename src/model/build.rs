@@ -4,7 +4,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 
 use super::*;
-use crate::lang::Nos;
+use crate::lang::{Format, Nos};
 use crate::policy;
 use crate::tree::{Block, Leaf, Tree};
 
@@ -133,7 +133,7 @@ fn member(text: &str, block: Option<Block>, line: usize) -> Member {
     let parsed = prefix.split_once('/').and_then(|(address, length)| Some((address.parse::<std::net::IpAddr>().ok()?, length.parse::<u32>().ok()?)));
     // What has no range of lengths, as `address-mask`, stays as it is written.
     let (Some((address, length)), false) = (parsed, words.iter().any(|word| matches!(*word, "to" | "address-mask"))) else {
-        return Member { value: text.to_owned(), lengths: None, line };
+        return Member { value: text.to_owned(), lengths: None, exclude: None, line };
     };
     let width = if address.is_ipv4() { 32 } else { 128 };
     let given = |name: &str| words.iter().position(|word| *word == name).and_then(|at| words.get(at + 1)).map(|word| (*word).to_owned()).or_else(|| block?.value(name));
@@ -146,15 +146,16 @@ fn member(text: &str, block: Option<Block>, line: usize) -> Member {
     } else {
         given("start-length").map(|start| format!("{start}..{}", given("end-length").unwrap_or_else(|| width.to_string())))
     };
-    Member { value: prefix.to_owned(), lengths, line }
+    Member { value: prefix.to_owned(), lengths, exclude: None, line }
 }
 
 /// What a list holds.
 fn members(list: Block) -> Vec<Member> {
-    let leaves = list.leaves().iter().filter(|leaf| matches!(leaf.name, "member" | "members" | "expression" | "prefix"));
+    let leaves = list.leaves().iter().filter(|leaf| matches!(leaf.name, "member" | "members" | "expression" | "prefix" | "prefix-exclude"));
+    let marked = |kw: &str, member: Member| Member { exclude: (kw == "prefix-exclude").then_some(true), ..member };
     // SR Linux has plain prefixes in a leaf-list, and classic one to a line with its type.
-    let each = |leaf: &Leaf| if leaf.name == "prefix" && !leaf.values.iter().all(|value| value.contains('/')) { vec![member(&leaf.text(), None, leaf.line)] } else { leaf.values.iter().map(|value| member(value, None, leaf.line)).collect() };
-    list.children().filter(|child| !child.key().is_empty()).map(|child| member(child.key(), Some(child), child.line())).chain(leaves.flat_map(each)).collect()
+    let each = |leaf: &Leaf| if leaf.name == "prefix" && !leaf.values.iter().all(|value| value.contains('/')) { vec![member(&leaf.text(), None, leaf.line)] } else { leaf.values.iter().map(|value| marked(leaf.name, member(value, None, leaf.line))).collect() };
+    list.children().filter(|child| !child.key().is_empty()).map(|child| marked(child.kw(), member(child.key(), Some(child), child.line()))).chain(leaves.flat_map(each)).collect()
 }
 
 /// `1/1/c1/1:100.10` is the port and the VLAN of a SAP.
@@ -363,7 +364,9 @@ impl<'t> Builder<'t> {
             self.model.references.push(reference);
         }
         for missing in &tree.missing {
-            let Some(at) = missing.target.iter().position(|kw| matches!(*kw, "policy-options" | "filter" | "qos")) else { continue };
+            // At the top or in a router, as `definition` has it: `log filter` is no packet filter.
+            let section = missing.target.iter().position(|kw| matches!(*kw, "policy-options" | "filter" | "qos"));
+            let Some(at) = section.filter(|&at| at == 0 || (at == 1 && missing.target[0] == "router")) else { continue };
             let ty = if missing.target.len() > at + 1 { missing.target[at + 1..].join(" ") } else { missing.target[at].to_owned() };
             let Some(to) = defined(missing.target[at], &ty, &missing.value) else { continue };
             let reference = self.reference(tree.block(missing.from), Some(missing.leaf), to.clone());
@@ -582,7 +585,8 @@ fn sros_service(service: Block) -> Service {
         name: service_name(service),
         base: base(service),
         ty: service.kw().to_owned(),
-        service_id: Some(service.value("service-id").unwrap_or_else(|| service.key().to_owned())),
+        // The key is the number in the classic CLI, and the name in MD-CLI.
+        service_id: service.value("service-id").or_else(|| (service.tree.format == Format::Classic).then(|| service.key().to_owned())),
         customer: service.value("customer"),
         autonomous_system: service.value("autonomous-system"),
         router_id: service.value("router-id"),

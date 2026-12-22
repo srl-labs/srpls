@@ -234,3 +234,38 @@ fn an_address_has_its_mask() {
     let sros = "configure {\nfilter {\nip-filter \"f\" {\nentry 10 {\nmatch {\nsrc-ip {\naddress 10.0.0.0\nmask 255.255.255.0\n}\n}\naction {\nignore-match\n}\n}\n}\n}\n}\n";
     assert!(rendered(Nos::Sros, sros).contains("entry 10: [src-ip address = 10.0.0.0 mask 255.255.255.0] -> [] ignore-match (next)"), "{}", rendered(Nos::Sros, sros));
 }
+
+/// The classic CLI says `forward` for what MD-CLI calls `accept`, unless it says where to.
+#[test]
+fn classic_forward_accepts() {
+    let text = "configure\n    filter\n        ip-filter 10 create\n            default-action forward\n            entry 10 create\n                action\n                    forward\n                exit\n            exit\n            entry 20 create\n                action\n                    forward next-hop 10.0.0.1\n                exit\n            exit\n            entry 30 create\n                action forward\n            exit\n        exit\n    exit\nexit all\n";
+    assert_eq!(
+        rendered(Nos::Sros, text),
+        "ip-filter 10
+  entry 10: [] -> [] forward (accept)
+  entry 20: [] -> [forward = next-hop 10.0.0.1] forward (other)
+  entry 30: [] -> [] forward (accept)
+  default-action: [] -> [] forward (accept)
+"
+    );
+}
+
+/// `community add "c"` names no community `add`, and `src-ip ip-prefix-list "PL"` names a list.
+#[test]
+fn classic_names_come_after_their_kind() {
+    let text = "configure\n    filter\n        match-list\n            ip-prefix-list \"PL\" create\n                prefix 10.0.0.0/8\n            exit\n        exit\n        ip-filter 10 create\n            entry 10 create\n                match\n                    src-ip ip-prefix-list \"PL\"\n                exit\n            exit\n        exit\n    exit\n    router Base\n        policy-options\n            community \"c\"\n                members \"65000:1\"\n            exit\n            policy-statement \"p\"\n                entry 10\n                    action accept\n                        community add \"c\"\n                    exit\n                exit\n            exit\n        exit\n    exit\nexit all\n";
+    let tree = Tree::new(Nos::Sros, text, None);
+    let rules: Vec<_> = rules(&tree).into_iter().map(|(_, rules)| rules).collect();
+    let told = |term: &Term| (term.path.join(" "), term.value.clone(), term.targets.iter().map(|to| to.key.clone()).collect::<Vec<_>>());
+    assert_eq!(told(&rules[0].entries[0].conditions[0]), ("src-ip ip-prefix-list".to_owned(), "PL".to_owned(), vec!["match-list ip-prefix-list PL".to_owned()]));
+    assert_eq!(told(&rules[1].entries[0].actions[0]), ("community add".to_owned(), "c".to_owned(), vec!["community c".to_owned()]));
+}
+
+/// The lists of SR Linux: those of the two address families may have one name.
+#[test]
+fn srlinux_names_its_lists() {
+    let text = "acl {\nmatch-list {\nipv4-prefix-list both {\n}\nipv6-prefix-list both {\n}\n}\nacl-filter f type ipv4 {\nentry 10 {\nmatch {\nipv4 {\nsource-ip {\nprefix-list both\n}\n}\n}\n}\nentry 20 {\nmatch {\nipv6 {\nsource-ip {\nprefix-list both\n}\n}\n}\n}\n}\n}\nrouting-policy {\nstandard-community-set sc {\n}\npolicy p {\nstatement 10 {\nmatch {\nbgp {\nstandard-community {\nstandard-community-set sc\n}\n}\n}\n}\n}\n}\n";
+    let tree = Tree::new(Nos::Srlinux, text, None);
+    let keys: Vec<String> = rules(&tree).iter().flat_map(|(_, rules)| &rules.entries).flat_map(|entry| &entry.conditions).flat_map(|term| &term.targets).map(|to| to.key.clone()).collect();
+    assert_eq!(keys, ["match-list ipv4-prefix-list both", "match-list ipv6-prefix-list both", "standard-community-set sc"]);
+}

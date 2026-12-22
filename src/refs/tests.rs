@@ -363,3 +363,20 @@ service/vprn 100/interface irb/vpls l2 --vpls=l2--> service/vpls 20
 ";
     assert_eq!(refs(&Tree::new(Nos::Sros, classic, None)), want);
 }
+
+/// Classic filters warn of a list that is not there, and link one that is.
+#[test]
+fn classic_filters_name_their_lists() {
+    let text = "configure\n    filter\n        match-list\n            ip-prefix-list \"a\" create\n            exit\n        exit\n        ip-filter 10 create\n            entry 10 create\n                match\n                    src-ip ip-prefix-list \"a\"\n                    dst-ip ip-prefix-list \"b\"\n                exit\n            exit\n        exit\n    exit\nexit all\n";
+    let told = refs(&Tree::new(Nos::Sros, text, None));
+    assert!(told.contains("--src-ip=a--> filter/match-list/ip-prefix-list a\n"), "{told}");
+    assert!(told.contains("--dst-ip=b--> ?filter/match-list/ip-prefix-list\n"), "{told}");
+}
+
+/// An expression may run over lines.
+#[test]
+fn expressions_are_split() {
+    use std::borrow::Cow;
+    assert_eq!(super::policies(&Cow::Owned("[a] OR [zz]".to_owned()), false), ["a", "zz"]);
+    assert_eq!(super::policies(&Cow::Borrowed("a and not b"), true), ["a", "b"]);
+}

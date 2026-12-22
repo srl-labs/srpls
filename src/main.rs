@@ -781,6 +781,14 @@ mod tests {
         assert_eq!([path(20), path(21), path(22)], [json!("/configure port 1/1/1"), json!("/configure port 1/1/1"), Value::Null]);
     }
 
+    /// A line may open several blocks: a blank one is in the innermost.
+    #[test]
+    fn a_blank_line_is_in_the_innermost_block() {
+        let text = "interface ethernet-1/1 subinterface 1 vlan 10 {\n\n}\n";
+        let said = session(Nos::Srlinux, "innermost", &[open("a", &format!("# version=1.0.0\n{text}")), command(1, "srpls.pathAt", json!(["a", 2]))]);
+        assert_eq!(said.iter().find(|answer| answer["id"] == 1).expect("no answer")["result"], "/interface ethernet-1/1 subinterface 1 vlan 10");
+    }
+
     #[test]
     fn sros_commands_convert_classic() {
         let classic = "configure\n    system\n        name \"r1\"\n    exit\nexit all\n";

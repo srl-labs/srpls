@@ -6,7 +6,7 @@
 use serde::Serialize;
 use std::collections::HashMap;
 
-use crate::lang::Nos;
+use crate::lang::{Format, Nos};
 use crate::model::{base, definition, wire, Base, Collection, Ref};
 use crate::tree::{Block, Tree};
 
@@ -50,8 +50,10 @@ const KINDS: [Kind; 4] = [
 ];
 
 /// The lists that a name may be of, by the end of the setting that has the name.
-const NAMED: [(&str, &[&str]); 5] = [
-    ("prefix-list", &["prefix-list", "ip-prefix-list", "ipv6-prefix-list"]),
+const NAMED: [(&str, &[&str]); 7] = [
+    ("standard-community", &["standard-community-set"]),
+    ("extended-community", &["extended-community-set"]),
+    ("prefix-list", &["prefix-list", "ip-prefix-list", "ipv4-prefix-list", "ipv6-prefix-list"]),
     ("prefix-set", &["prefix-set"]),
     ("community", &["community", "community-set"]),
     ("communities", &["community", "community-set"]),
@@ -127,8 +129,15 @@ fn kind_of(block: Block) -> Option<&'static Kind> {
     KINDS.iter().find(|kind| block.is_list() && kind.nos == block.tree.nos && kind.parent == parent && kind.lists.contains(&block.kw()))
 }
 
-fn outcome(verb: Option<&str>) -> Outcome {
+/// Whether a classic action sends what matched somewhere else: `forward next-hop 10.0.0.1`.
+fn redirects(action: Block) -> bool {
+    action.leaves().iter().any(|leaf| leaf.name == "forward" && !leaf.first().is_empty()) || (action.key() == "forward" && !action.leaves().is_empty())
+}
+
+fn outcome(verb: Option<&str>, action: Option<Block>, format: Format) -> Outcome {
     match verb {
+        // MD-CLI has `forward` for redirects only.
+        Some("forward") if format == Format::Classic && !action.is_some_and(redirects) => Outcome::Accept,
         None => Outcome::None,
         Some("accept") => Outcome::Accept,
         Some("reject" | "drop") => Outcome::Reject,
@@ -146,11 +155,14 @@ struct Setting {
     /// Each value on its own, for those that are names.
     names: Vec<String>,
     line: usize,
+    /// Whether it is in a container `ipv6`, which the path leaves out.
+    ipv6: bool,
 }
 
 /// The settings in a block, less those that `skip` names.
 fn settings(block: Block, path: &[String], skip: &dyn Fn(&str) -> bool) -> Vec<Setting> {
     let on = |name: &str| path.iter().cloned().chain([name.to_owned()]).collect::<Vec<_>>();
+    let ipv6 = block.kw() == "ipv6" || block.parent().is_some_and(|parent| parent.kw() == "ipv6");
     let mut out = Vec::new();
     // What two settings say together is one: `operator ge` with `value 1024`, `address` with `mask`,
     // and `range { start 1 end 5 }`, which is `1..5`.
@@ -158,13 +170,13 @@ fn settings(block: Block, path: &[String], skip: &dyn Fn(&str) -> bool) -> Vec<S
     let masked = block.leaf("address").zip(block.leaf("mask"));
     let range = block.leaf("start").zip(block.leaf("end")).filter(|_| block.kw() == "range" && path.len() > 1);
     if let Some((operator, value)) = compared {
-        out.push(Setting { path: on(operator.first()), value: value.text(), names: Vec::new(), line: value.line });
+        out.push(Setting { path: on(operator.first()), value: value.text(), names: Vec::new(), line: value.line, ipv6 });
     }
     if let Some((address, mask)) = masked {
-        out.push(Setting { path: on("address"), value: format!("{} mask {}", address.first(), mask.first()), names: Vec::new(), line: address.line });
+        out.push(Setting { path: on("address"), value: format!("{} mask {}", address.first(), mask.first()), names: Vec::new(), line: address.line, ipv6 });
     }
     if let Some((start, end)) = range {
-        out.push(Setting { path: path[..path.len() - 1].to_vec(), value: format!("{}..{}", start.first(), end.first()), names: Vec::new(), line: start.line });
+        out.push(Setting { path: path[..path.len() - 1].to_vec(), value: format!("{}..{}", start.first(), end.first()), names: Vec::new(), line: start.line, ipv6 });
     }
     let taken = |name: &str| match name {
         "operator" | "value" => compared.is_some(),
@@ -174,8 +186,14 @@ fn settings(block: Block, path: &[String], skip: &dyn Fn(&str) -> bool) -> Vec<S
     };
     for leaf in block.leaves().iter().filter(|leaf| !skip(leaf.name) && !taken(leaf.name)) {
         // `protocol { name [bgp] }` is `protocol bgp`.
-        let path = if matches!(leaf.name, "name" | "value") { path.to_vec() } else { on(&leaf.written()) };
-        out.push(Setting { path, value: leaf.text(), names: leaf.values.iter().map(|value| value.to_string()).collect(), line: leaf.line });
+        let mut path = if matches!(leaf.name, "name" | "value") { path.to_vec() } else { on(&leaf.written()) };
+        let mut names: Vec<String> = leaf.values.iter().map(|value| value.to_string()).collect();
+        // Classic has what the names are of before them: `community add "x"`, `src-ip ip-prefix-list "x"`.
+        let led = block.tree.format == Format::Classic && names.len() > 1 && matches!((leaf.name, names[0].as_str()), ("community", "add" | "remove" | "replace") | ("src-ip" | "dst-ip", "ip-prefix-list" | "ipv6-prefix-list"));
+        if led {
+            path.push(names.remove(0));
+        }
+        out.push(Setting { path, value: names.join(" "), names, line: leaf.line, ipv6 });
     }
     for child in block.children() {
         let skipped = skip(child.kw());
@@ -188,7 +206,7 @@ fn settings(block: Block, path: &[String], skip: &dyn Fn(&str) -> bool) -> Vec<S
         let keyed = if child.key().is_empty() { at.clone() } else { at.iter().cloned().chain([child.key().to_owned()]).collect() };
         let inner = settings(child, &keyed, skip);
         if inner.is_empty() {
-            out.push(Setting { path: at, value: child.key().to_owned(), names: vec![child.key().to_owned()], line: child.line() });
+            out.push(Setting { path: at, value: child.key().to_owned(), names: vec![child.key().to_owned()], line: child.line(), ipv6 });
         }
         out.extend(inner);
     }
@@ -216,6 +234,9 @@ impl<'t> Reader<'t> {
         let path = [" add", " remove", " replace"].iter().find_map(|end| path.strip_suffix(end)).unwrap_or(&path);
         let path = path.strip_suffix("-set").filter(|path| !path.ends_with("prefix")).unwrap_or(path);
         let Some((_, kinds)) = NAMED.iter().find(|(end, _)| path.ends_with(end)) else { return Vec::new() };
+        // Lists of the two address families may have one name.
+        let other = |kind: &str| kind == if setting.ipv6 || path.ends_with("ipv6-prefix-list") { "ipv4-prefix-list" } else { "ipv6-prefix-list" };
+        let kinds: Vec<&str> = kinds.iter().copied().filter(|kind| !other(kind) && !(*kind == "ip-prefix-list" && path.ends_with("ipv6-prefix-list"))).collect();
         let named = |name: &String| kinds.iter().find_map(|kind| definition(*self.lists.get(&(*kind, name.as_str()))?)).map(|(to, _)| to);
         let found: Vec<Option<Ref>> = setting.names.iter().map(named).collect();
         if found.iter().all(Option::is_none) {
@@ -249,9 +270,11 @@ impl<'t> Reader<'t> {
     }
 
     fn entry(&self, block: Block<'t>, name: &str, action: Option<Block<'t>>, verb: Option<String>, conditions: Vec<Term>) -> Entry {
-        let skip = |name: &str| Some(name) == verb.as_deref() || matches!(name, "action-type" | "policy-result");
+        // Where a redirect goes is told with the actions.
+        let redirect = action.is_some_and(redirects);
+        let skip = |name: &str| (Some(name) == verb.as_deref() && !redirect) || matches!(name, "action-type" | "policy-result");
         let actions = action.map(|action| settings(action, &[], &skip)).unwrap_or_default().into_iter().map(|setting| self.term(setting)).collect();
-        Entry { base: base(block), part: block.label(), name: name.to_owned(), conditions, actions, outcome: outcome(verb.as_deref()), verb }
+        Entry { base: base(block), part: block.label(), name: name.to_owned(), conditions, actions, outcome: outcome(verb.as_deref(), action, block.tree.format), verb }
     }
 
     fn conditions(&self, entry: Block<'t>, kind: &Kind) -> Vec<Term> {
@@ -266,6 +289,7 @@ impl<'t> Reader<'t> {
                     value: leaf.name.to_owned(),
                     names: vec![leaf.name.to_owned()],
                     line: leaf.line,
+                    ipv6: false,
                 });
                 out.extend(named.chain(settings(block, &base, &bare)).map(|setting| self.term(setting)));
             }
@@ -308,7 +332,7 @@ impl<'t> Reader<'t> {
 fn verb(action: Option<Block>, bare: bool) -> Option<String> {
     let action = action?;
     let key = || Some(action.key().to_owned()).filter(|key| !key.is_empty());
-    let alone = || action.leaves().iter().find(|leaf| leaf.first().is_empty()).map(|leaf| leaf.name.to_owned()).or_else(|| Some(action.children().next()?.kw().to_owned()));
+    let alone = || action.leaves().iter().find(|leaf| leaf.first().is_empty() || leaf.name == "forward").map(|leaf| leaf.name.to_owned()).or_else(|| Some(action.children().next()?.kw().to_owned()));
     action.value("action-type").or_else(|| action.value("policy-result")).or_else(key).or_else(|| alone().filter(|_| bare))
 }
 

@@ -183,7 +183,12 @@ fn ntp(ntp: Block) -> Vec<NtpServer> {
         state,
         range: server.range(),
     });
-    let classic = ntp.leaves().iter().filter(|leaf| leaf.name == "server").map(|leaf| NtpServer { address: leaf.text(), prefer: false, state, range: Range::line(leaf.line) });
+    // Classic: `server router "management" 10.0.0.1 version 4 prefer`.
+    let classic = ntp.leaves().iter().filter(|leaf| leaf.name == "server").map(|leaf| {
+        let at = if matches!(leaf.first(), "router" | "service-name") { 2 } else { 0 };
+        let address = leaf.values.get(at).map(|value| value.to_string()).unwrap_or_default();
+        NtpServer { address, prefer: leaf.values.iter().skip(at + 1).any(|value| value == "prefer"), state, range: Range::line(leaf.line) }
+    });
     md.chain(classic).collect()
 }
 
