@@ -1,0 +1,10 @@
+tests/configs/srlinux/invalid-refs.srl.cfg:6:22: warning: No interface "lag9" is configured
+tests/configs/srlinux/invalid-refs.srl.cfg:12:15: warning: No subinterface "ethernet-1/1.5" is configured
+tests/configs/srlinux/invalid-refs.srl.cfg:14:15: warning: No interface "ethernet-1/2" is configured
+tests/configs/srlinux/invalid-refs.srl.cfg:16:21: warning: No tunnel-interface "vxlan1" is configured
+tests/configs/srlinux/invalid-refs.srl.cfg:19:9: warning: bgp has no router-id
+tests/configs/srlinux/invalid-refs.srl.cfg:24:21: warning: No routing-policy policy "other" is configured
+tests/configs/srlinux/invalid-refs.srl.cfg:28:28: warning: No network-instance protocols bgp group "leafs" is configured
+tests/configs/srlinux/invalid-refs.srl.cfg:30:13: warning: neighbor "10.0.0.1" has no peer-group
+tests/configs/srlinux/invalid-refs.srl.cfg:35:27: warning: No interface "ethernet-1/7" is configured
+tests/configs/srlinux/invalid-refs.srl.cfg:46:32: warning: No routing-policy prefix-set "nope" is configured

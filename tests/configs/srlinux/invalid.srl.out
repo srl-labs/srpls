@@ -2,4 +2,7 @@ tests/configs/srlinux/invalid.srl.cfg:3:17: error: Invalid value 'enabel'; expec
 tests/configs/srlinux/invalid.srl.cfg:4:9: error: Value '70000' is out of range for uint16 (1450..9500)
 tests/configs/srlinux/invalid.srl.cfg:5:5: error: Unknown path element 'bogus-leaf'
 tests/configs/srlinux/invalid.srl.cfg:7:11: warning: Unknown interface 'ethernet-1/35' for platform 7220-IXR-D3L
+tests/configs/srlinux/invalid.srl.cfg:11:9: warning: bgp has no autonomous-system
+tests/configs/srlinux/invalid.srl.cfg:11:9: warning: bgp has no router-id
+tests/configs/srlinux/invalid.srl.cfg:12:13: warning: neighbor "10.0.0.300" has no peer-group
 tests/configs/srlinux/invalid.srl.cfg:12:22: error: Invalid value '10.0.0.300'

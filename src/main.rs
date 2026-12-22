@@ -3,6 +3,7 @@
 //!
 //!     srpls --nos <srlinux|sros>
 //!     srpls validate --config-file <file>
+//!     srpls schema --nos <srlinux|sros> --version <version> <path>
 //!
 //! The YANG models of a version are in `~/.srpls/<nos>/yang/<prefix><version>`, where the client
 //! of the server puts them and `validate` downloads them. A document names its version in its
@@ -16,14 +17,20 @@ mod classic_md;
 mod commands;
 mod complete;
 mod convert;
-mod inventory;
 mod lang;
+mod lint;
+mod lookup;
+mod model;
 mod outline;
 mod srlinux;
 mod state;
 #[cfg(test)]
 mod testing;
+mod policy;
+mod refs;
 mod tokens;
+mod views;
+mod tree;
 mod validate;
 mod version;
 
@@ -81,13 +88,58 @@ enum Command {
         /// The version to read it as, in place of the one that it names
         #[arg(long)]
         version: Option<String>,
-        /// A directory of YANG models to use, whatever the version
+        #[command(flatten)]
+        from: ModelArgs,
+        /// Print the problems as a JSON list
         #[arg(long)]
-        model_dir: Option<PathBuf>,
-        /// Do not download models that are missing from ~/.srpls
-        #[arg(long)]
-        no_download: bool,
+        json: bool,
     },
+    /// Tell what can be configured at a path, and the values that it takes
+    #[command(after_help = "\
+Examples:
+  srpls schema --nos sros --version 26.7.R1 router bgp neighbor
+  srpls schema --nos srlinux --version 26.10.1 interface ethernet-1/1 subinterface
+
+The paths of SR OS are those of the MD-CLI. Ends with 0, or with 2 when there is no such path or no models.")]
+    Schema {
+        /// The NOS of the models
+        #[arg(long)]
+        nos: Nos,
+        /// The version of the models
+        #[arg(long, required_unless_present = "model_dir")]
+        version: Option<String>,
+        #[command(flatten)]
+        from: ModelArgs,
+        /// Print it as JSON
+        #[arg(long)]
+        json: bool,
+        /// The path as a config has it, with the keys of its lists or without. Without a path, the top
+        path: Vec<String>,
+    },
+}
+
+#[derive(clap::Args)]
+struct ModelArgs {
+    /// A directory of YANG models to use, whatever the version
+    #[arg(long)]
+    model_dir: Option<PathBuf>,
+    /// Do not download models that are missing from ~/.srpls
+    #[arg(long)]
+    no_download: bool,
+}
+
+impl ModelArgs {
+    fn models(self, nos: Nos, version: Option<String>, home: PathBuf) -> validate::Models {
+        validate::Models { nos, version, model_dir: self.model_dir, download: !self.no_download, home }
+    }
+}
+
+/// Prints what the models say of a path.
+fn look_up(models: &validate::Models, path: &str, json: bool, out: &mut impl Write) -> Result<(), String> {
+    let schema = models.read(models.version.as_deref().unwrap_or(""))?;
+    let found = lookup::find(models.nos, schema.root(), path)?;
+    let text = if json { serde_json::to_string(&found).map_err(|error| error.to_string())? + "\n" } else { found.text() };
+    out.write_all(text.as_bytes()).map_err(|error| error.to_string())
 }
 
 fn invalid(why: impl ToString) -> io::Error {
@@ -157,12 +209,17 @@ struct Model {
     /// The configuration, which documents are written against.
     schema: Schema,
     dir: PathBuf,
-    /// The state of SR OS, which is read when first asked for. `None` if it cannot be.
+    /// The state of SR OS, which has models of its own. They are read when first asked for. `None` if
+    /// they cannot be.
     state: OnceCell<Option<Schema>>,
 }
 
 impl Model {
+    /// The schema that has the state. On SR Linux it is among the configuration.
     fn state(&self, nos: Nos) -> Option<&Schema> {
+        if nos == Nos::Srlinux {
+            return Some(&self.schema);
+        }
         let read = || Some(Modules::load_dir(&self.dir, nos.skip_dirs()).ok()?.compile(|module| module.starts_with("nokia-state")));
         self.state.get_or_init(read).as_ref()
     }
@@ -374,6 +431,9 @@ impl<W: Write> Server<W> {
             let done = self.command(params["command"].as_str().unwrap_or(""), arguments);
             return done.map(|result| result.to_string()).map_err(|why| (-32600, why));
         }
+        if let Some(answer) = self.view(method, params) {
+            return answer;
+        }
         let nos = self.nos;
         let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
         // The line and the byte in it of the position of a request.
@@ -476,18 +536,25 @@ fn main() {
         return;
     }
     let home = std::env::home_dir().unwrap_or_default().join(".srpls");
-    // `validate` ends with 2 when it could not check the config.
+    // A command ends with 2 when it could not do what it is for.
     let failed = if cli.command.is_some() { 2 } else { 1 };
     let run: Box<dyn FnOnce() -> io::Result<i32> + Send> = match (cli.command, cli.nos) {
-        (Some(Command::Validate { nos, config_file, version, model_dir, no_download }), _) => {
+        (Some(Command::Validate { nos, config_file, version, from, json }), _) => {
             let name = config_file.to_string_lossy();
             let named = [(".sros.cfg", Nos::Sros), (".srl.cfg", Nos::Srlinux)].into_iter().find(|(end, _)| name.ends_with(end));
             let Some(nos) = nos.or(named.map(|(_, nos)| nos)) else {
                 eprintln!("error: the name of the config does not end in .sros.cfg or .srl.cfg: give --nos");
                 std::process::exit(2)
             };
-            let options = validate::Options { nos, file: config_file, version, model_dir, download: !no_download, home };
+            let options = validate::Options { file: config_file, json, models: from.models(nos, version, home) };
             Box::new(move || Ok(validate::run(&options, &mut io::stdout().lock())))
+        }
+        (Some(Command::Schema { nos, version, from, json, path }), _) => {
+            let models = from.models(nos, version, home);
+            // The shell takes the quotes of a key with spaces. A lone argument is a whole path.
+            let quoted = |word: &String| if path.len() > 1 && word.contains(' ') { format!("\"{word}\"") } else { word.clone() };
+            let path = path.iter().map(quoted).collect::<Vec<_>>().join(" ");
+            Box::new(move || look_up(&models, &path, json, &mut io::stdout().lock()).map(|()| 0).map_err(io::Error::other))
         }
         (None, Some(nos)) => Box::new(move || serve(nos, home, io::stdin().lock(), io::stdout().lock()).map(|()| 0)),
         // Without a command, `--nos` is required.
@@ -610,7 +677,7 @@ mod tests {
                 command(6, "srpls.gotoPath", json!(["a", flat, "/interface ethernet-1/1 ETHERNET port-speed"])),
                 command(7, "srpls.gotoPath", json!(["a", flat, "interface ethernet-1/1 bogus"])),
                 command(8, "srpls.documentPaths", json!(["a", flat])),
-                command(9, "srpls.inventory", json!(["a", flat])),
+                json!({"id": 9, "method": "srpls/model", "params": {"textDocument": {"uri": "a"}}}),
                 command(10, "srpls.classicToMd", json!(["configure\nexit all"])),
                 command(11, "srpls.convert", json!(["nope", flat])),
                 command(12, "srpls.convert", json!(["a"])),
@@ -629,13 +696,97 @@ mod tests {
         assert_eq!(result(5), "25.10.2");
         assert_eq!((result(6), result(7)), (&json!({"line": 2, "exact": true}), &json!({"line": 1, "exact": false})));
         assert_eq!(result(8)[1], json!({"line": 2, "path": "/interface ethernet-1/1 ethernet port-speed"}));
-        assert_eq!(result(9), &Value::Null);
+        assert_eq!((&result(9)["nos"], &result(9)["modelled"]), (&json!("srlinux"), &json!(true)));
         assert_eq!(answer(10)["error"], json!({"code": -32600, "message": "unknown command: srpls.classicToMd"}));
         assert_eq!(answer(11)["error"]["message"], "no language found for URI");
         assert_eq!(answer(12)["error"]["message"], "convert requires [uri, content]");
         // A document that names no version is read with the default one, and again when asked.
         let versions: Vec<&Value> = said.iter().filter(|message| message["method"] == "srpls/versionDetected" && message["params"]["uri"] == "b").collect();
         assert_eq!((versions.len(), &versions[0]["params"]["version"], &versions[1]["params"]["modelsLoaded"]), (2, &json!("1.0.0"), &json!(true)));
+    }
+
+    /// The requests for what a document means read it as it is now.
+    #[test]
+    fn views_are_of_the_open_document() {
+        let ask = |id: u64, view: &str, uri: &str| json!({"id": id, "method": format!("srpls/{view}"), "params": {"textDocument": {"uri": uri}}});
+        let acl = "# version=1.0.0\nacl {\n    acl-filter x type ipv4 {\n        entry 1 {\n            action {\n                drop {\n                }\n            }\n        }\n    }\n}\n";
+        let said = session(
+            Nos::Srlinux,
+            "views",
+            &[
+                open("a", BRACE),
+                ask(1, "model", "a"),
+                ask(3, "model", "nope"),
+                json!({"method": "textDocument/didChange", "params": {"textDocument": {"uri": "a"}, "contentChanges": [{"text": acl}]}}),
+                ask(4, "model", "a"),
+                open("b", "# version=1.0.0\n"),
+                ask(6, "model", "b"),
+                ask(7, "other", "a"),
+            ],
+        );
+        let answer = |id: u64| said.iter().find(|answer| answer["id"] == id).expect("no answer");
+        let result = |id: u64| &answer(id)["result"];
+        assert_eq!(result(1)["filters"], json!({}));
+        assert_eq!(result(3), &Value::Null);
+        assert_eq!(result(4)["filters"]["acl-filter x type ipv4"]["entries"][0]["outcome"], "reject");
+        assert_eq!((&result(6)["modelled"], &result(6)["lines"]), (&json!(true), &json!([])));
+        assert_eq!(answer(7)["error"]["code"], -32601);
+    }
+
+    /// State paths are asked for by config path. The entries are those of the open document.
+    #[test]
+    fn state_is_asked_for_by_path() {
+        let text = "# version=1.0.0\ninterface ethernet-1/1 {\n    mtu 9000\n    subinterface 1 vlan 10 {\n    }\n}\n";
+        let said = session(
+            Nos::Srlinux,
+            "state",
+            &[
+                open("a", text),
+                command(1, "srpls.pathAt", json!(["a", 2])),
+                command(2, "srpls.pathAt", json!(["a", 4])),
+                command(3, "srpls.pathAt", json!(["a", 0])),
+                command(4, "srpls.statePaths", json!(["a", "/interface ethernet-1/1"])),
+                command(5, "srpls.stateLeaf", json!(["a", "/interface[name=ethernet-1/1]/oper-state"])),
+                command(6, "srpls.statePaths", json!(["nope", "/interface ethernet-1/1"])),
+            ],
+        );
+        let answer = |id: u64| said.iter().find(|answer| answer["id"] == id).expect("no answer");
+        assert_eq!([1, 2, 3].map(|id| answer(id)["result"].clone()), [json!("/interface ethernet-1/1"), json!("/interface ethernet-1/1 subinterface 1 vlan 10"), Value::Null]);
+        // What is configuration is no state.
+        assert_eq!(
+            answer(4)["result"],
+            json!([
+                {"path": "/interface[name=ethernet-1/1]/oper-state", "type": "string"},
+                {"path": "/interface[name=ethernet-1/1]/subinterface[index=*][vlan=*]/in-packets", "type": "uint64"},
+                {"path": "/interface[name=ethernet-1/1]/subinterface[index=1][vlan=10]/in-packets", "type": "uint64"},
+            ])
+        );
+        assert_eq!(answer(5)["result"]["type"]["base"], "string");
+        assert_eq!(answer(6)["error"]["message"], "no language found for URI");
+    }
+
+    /// Every line in an object has its path: those of a long list or text, blank ones and comments too.
+    #[test]
+    fn every_line_has_the_path_that_it_is_in() {
+        let brace = "configure {\n    port 1/1/1 {\n        description \"a\n\n        b\"\n        policy [\n            \"x\"\n        ]\n\n        # note\n    }\n}\n\n";
+        let flat = "/configure port 1/1/1 description \"a\nb\"\n\n";
+        let open = |uri: &str, text: &str| json!({"method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "languageId": "sros", "text": text}}});
+        let mut said = vec![open("b", brace), open("f", flat)];
+        said.extend((0..13).map(|line| command(line, "srpls.pathAt", json!(["b", line]))));
+        said.extend((0..3).map(|line| command(20 + line, "srpls.pathAt", json!(["f", line]))));
+        let said = session(Nos::Sros, "paths", &said);
+        let path = |id: u64| said.iter().find(|answer| answer["id"] == id).expect("no answer")["result"].clone();
+        assert!((1..=10).all(|line| path(line) == "/configure port 1/1/1"), "{:?}", (1..=10).map(path).collect::<Vec<_>>());
+        assert_eq!([path(0), path(11), path(12)], [Value::Null, Value::Null, Value::Null]);
+        assert_eq!([path(20), path(21), path(22)], [json!("/configure port 1/1/1"), json!("/configure port 1/1/1"), Value::Null]);
+    }
+
+    /// A line may open several blocks: a blank one is in the innermost.
+    #[test]
+    fn a_blank_line_is_in_the_innermost_block() {
+        let text = "interface ethernet-1/1 subinterface 1 vlan 10 {\n\n}\n";
+        let said = session(Nos::Srlinux, "innermost", &[open("a", &format!("# version=1.0.0\n{text}")), command(1, "srpls.pathAt", json!(["a", 2]))]);
+        assert_eq!(said.iter().find(|answer| answer["id"] == 1).expect("no answer")["result"], "/interface ethernet-1/1 subinterface 1 vlan 10");
     }
 
     #[test]
@@ -647,8 +798,10 @@ mod tests {
             &[
                 command(1, "srpls.classicToMd", json!([classic])),
                 command(2, "srpls.classicToMd", json!(["/configure system name \"r1\"\n"])),
-                command(3, "srpls.inventory", json!(["x", "configure\n    port 1/1/1\n        shutdown\n    exit\nexit all\n", "sros"])),
-                command(4, "srpls.statePaths", json!(["x", "/configure port 1/1/1", 0])),
+                json!({"method": "textDocument/didOpen", "params": {"textDocument": {"uri": "p", "languageId": "sros", "text": "configure\n    port 1/1/1\n        shutdown\n    exit\nexit all\n"}}}),
+                json!({"id": 3, "method": "srpls/model", "params": {"textDocument": {"uri": "p"}}}),
+                command(4, "srpls.statePaths", json!(["p", "/configure port 1/1/1"])),
+                command(6, "srpls.pathAt", json!(["p", 1])),
                 command(5, "srpls.knownPlatforms", json!([])),
             ],
         );
@@ -656,8 +809,10 @@ mod tests {
         // There are no models of SR OS: the config is left flat.
         assert_eq!(answer(1)["result"], json!({"content": "/configure system name \"r1\"\n", "unconverted": 0, "flat": true}));
         assert_eq!(answer(2)["error"]["message"], "not a classic CLI config");
-        assert_eq!(answer(3)["result"][0]["children"][0]["children"][0]["children"][0]["label"], "1/1/1");
-        assert_eq!(answer(4)["error"]["message"], "no SR OS YANG models");
+        assert_eq!(answer(3)["result"]["ports"]["1/1/1"]["state"], "down");
+        // The classic CLI has no state paths.
+        assert_eq!(answer(4)["error"]["message"], "state paths are for MD-CLI configs");
+        assert_eq!(answer(6)["result"], Value::Null);
         assert_eq!(answer(5)["result"], json!([]));
     }
 
@@ -718,7 +873,7 @@ mod tests {
                 let mut messages = vec![json!({"method": "textDocument/didOpen", "params": {"textDocument": {"uri": "a", "languageId": nos.name(), "text": text}}})];
                 let requests = ["completion", "hover", "documentSymbol", "foldingRange", "semanticTokens/full", "formatting"];
                 messages.extend(requests.map(|method| json!({"id": 1, "method": format!("textDocument/{method}"), "params": at})));
-                let commands = [("convert", json!(["a", text, line])), ("documentPaths", json!(["a", text])), ("inventory", json!(["a", text])), ("gotoPath", json!(["a", text, "/interface ethernet-1/1 mtu"])), ("classicToMd", json!([text])), ("statePaths", json!(["a", text, line]))];
+                let commands = [("convert", json!(["a", text, line])), ("documentPaths", json!(["a", text])), ("gotoPath", json!(["a", text, "/interface ethernet-1/1 mtu"])), ("classicToMd", json!([text])), ("statePaths", json!(["a", "/interface ethernet-1/1"])), ("pathAt", json!(["a", line]))];
                 messages.extend(commands.map(|(name, arguments)| command(1, &format!("srpls.{name}"), arguments)));
                 for message in &messages {
                     let method = message["method"].as_str().unwrap();
@@ -727,6 +882,27 @@ mod tests {
                 }
             }
             std::fs::remove_dir_all(&home).unwrap();
+        }
+    }
+
+    /// Nor do the requests for what one means, which follow its references.
+    #[test]
+    fn no_view_panics_on_a_damaged_document() {
+        const ROUNDS: usize = 300;
+        let sros = [include_str!("../tests/configs/sros/valid-brace.sros.cfg"), include_str!("../tests/configs/sros/valid-flat.sros.cfg"), include_str!("../tests/configs/sros/valid-classic.sros.cfg")];
+        let srlinux = [include_str!("../tests/configs/srlinux/valid-brace.srl.cfg"), include_str!("../tests/configs/srlinux/valid-flat.srl.cfg"), BRACE];
+        let mut seed = 0x2545_F491_4F6C_DD1D;
+        for (nos, texts) in [(Nos::Srlinux, srlinux), (Nos::Sros, sros)] {
+            let schema = testing::schema();
+            for round in 0..ROUNDS {
+                let text = damaged(texts[round % texts.len()], &mut seed);
+                let root = (round % 2 == 0).then(|| schema.root());
+                let read = catch_unwind(AssertUnwindSafe(|| {
+                    let tree = tree::Tree::new(nos, &text, root);
+                    json!(model::model(&tree)).to_string().len()
+                }));
+                assert!(read.is_ok(), "panicked on {text:?}");
+            }
         }
     }
 

@@ -1,13 +1,16 @@
 .PHONY: lint test build install
 
+# From the PATH, or else where rustup puts it.
+CARGO ?= $(or $(shell command -v cargo),$(HOME)/.cargo/bin/cargo)
+
 lint:
-	cargo clippy --all-targets -- -D warnings
+	$(CARGO) clippy --all-targets -- -D warnings
 
 test:
-	cargo test
+	$(CARGO) test
 
 build:
-	cargo build --release
+	$(CARGO) build --release
 
 install: build
 	mkdir -p $(HOME)/.srpls

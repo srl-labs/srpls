@@ -3,8 +3,9 @@
 use serde_json::{json, Value};
 use std::io::Write;
 
-use crate::lang::{line_at, tokens, Format, Line, Nos};
-use crate::{classic_md, convert, inventory, srlinux, state, version, Server};
+use crate::lang::{tokens, unquoted, Format, Line, Nos};
+use crate::tree::{Block, Tree};
+use crate::{classic_md, convert, srlinux, state, version, Server};
 
 const URI: &str = "first argument must be a URI string";
 const CONTENT: &str = "second argument must be content string";
@@ -100,14 +101,6 @@ impl<W: Write> Server<W> {
                 let path = |line: &Line| json!({"line": line.number, "path": format!("/{}", line.tokens.join(" "))});
                 Ok(parsed.iter().filter(|line| !line.tokens.is_empty()).map(path).collect())
             }
-            ("inventory", _) => {
-                needs(2, "[uri, content]")?;
-                let (uri, content) = (args[0].as_str().unwrap_or(""), args[1].as_str().unwrap_or(""));
-                // The request may come before the document is opened: its language is then the
-                // last argument.
-                let ours = self.docs.contains_key(uri) || (args.len() > 2 && args[args.len() - 1] == nos.name());
-                Ok(if ours && nos == Nos::Sros { inventory::inventory(content) } else { Value::Null })
-            }
             ("classicToMd", Nos::Sros) => {
                 needs(1, "[content]")?;
                 let content = string(args, 0, "first argument must be content string")?;
@@ -124,29 +117,44 @@ impl<W: Write> Server<W> {
                 };
                 Ok(json!({"content": content, "unconverted": unconverted, "flat": model.is_none()}))
             }
-            ("statePaths", Nos::Sros) => {
-                needs(3, "[uri, content, line]")?;
-                let (uri, content) = (args[0].as_str().unwrap_or(""), args[1].as_str().unwrap_or(""));
-                let number = args[2].as_f64().ok_or("third argument must be a line number")? as usize;
-                if nos.format(content) == Format::Classic {
+            // The config path of the block that a line of the document is in, or is a setting of.
+            ("pathAt", _) => {
+                needs(2, "[uri, line]")?;
+                let uri = string(args, 0, URI)?;
+                let number = args[1].as_u64().ok_or("second argument must be a line number")? as usize;
+                let (doc, model) = (self.docs.get(uri).ok_or(NOT_OPEN)?, self.model_of(uri));
+                let tree = Tree::new(nos, &doc.text, model.as_ref().map(|model| model.schema.root()));
+                // Of the blocks on one line, the last is the innermost.
+                let named = tree.lines().filter(|(line, _)| *line == number).last().map(|(_, block)| block);
+                // A blank line or a comment is in the smallest block around it, and of those that one
+                // line opens (`protocols bgp {`) in the innermost, which comes last.
+                let around = || {
+                    let spans = |block: &Block| (block.range().line..=block.range().end_line).contains(&number);
+                    tree.all().filter(spans).min_by_key(|block| (block.range().end_line - block.range().line, std::cmp::Reverse(block.id)))
+                };
+                Ok(json!(named.or_else(around).and_then(Block::config_path)))
+            }
+            ("statePaths", _) => {
+                needs(2, "[uri, path]")?;
+                let (uri, path) = (string(args, 0, URI)?, string(args, 1, "second argument must be a config path")?);
+                let version = self.docs.get(uri).ok_or(NOT_OPEN)?.version.clone();
+                if nos.format(&self.docs[uri].text) == Format::Classic {
                     return Err("state paths are for MD-CLI configs".to_owned());
                 }
-                let version = self.docs.get(uri).map_or(String::new(), |doc| doc.version.clone());
-                let model = self.nearest_model(&version).ok_or("no SR OS YANG models")?;
-                let state = model.state(nos).and_then(|schema| schema.root().child("state")).ok_or("no state model")?;
-                let parsed = nos.parse(content, Some(model.schema.root()));
-                let line = line_at(&parsed, number).filter(|line| !line.tokens.is_empty()).ok_or("no config path on this line")?;
-                // A flat line names its object by one of its leaves.
-                let object = &line.tokens[..line.tokens.len() - usize::from(!line.leaf_name.is_empty())];
+                let model = self.nearest_model(&version).ok_or("no YANG models")?;
+                let state = model.state(nos).ok_or("no state model")?;
+                let object = tokens(path.strip_prefix('/').unwrap_or(path));
+                let parsed = nos.parse(&self.docs[uri].text, Some(model.schema.root()));
                 // The paths in the object, for the list entries that it has.
-                let below: Vec<&[&str]> = parsed.iter().map(|line| &line.tokens[..]).filter(|path| path.len() > object.len() && path.starts_with(object)).collect();
-                state::paths(state, object, &below)
+                let inside = |path: &&[&str]| path.len() > object.len() && path.iter().zip(&object).all(|(a, b)| unquoted(a) == unquoted(b));
+                let below: Vec<&[&str]> = parsed.iter().map(|line| &line.tokens[..]).filter(inside).collect();
+                state::paths(nos, state.root(), &object, &below)
             }
-            ("stateLeaf", Nos::Sros) => {
+            ("stateLeaf", _) => {
                 needs(2, "[uri, path]")?;
-                let (uri, path) = (args[0].as_str().unwrap_or(""), args[1].as_str().unwrap_or(""));
-                let version = self.docs.get(uri).map_or(String::new(), |doc| doc.version.clone());
-                let model = self.nearest_model(&version).ok_or("no SR OS YANG models")?;
+                let (uri, path) = (string(args, 0, URI)?, string(args, 1, "second argument must be a state path")?);
+                let version = self.docs.get(uri).ok_or(NOT_OPEN)?.version.clone();
+                let model = self.nearest_model(&version).ok_or("no YANG models")?;
                 state::leaf(model.state(nos).ok_or("no state model")?.root(), path)
             }
             _ => Err(format!("unknown command: {name}")),

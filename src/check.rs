@@ -6,7 +6,9 @@ use rustyang::{BaseType, Node, NodeKind, Type, ValueError};
 
 use crate::classic;
 use crate::lang::{config_child, indent, key_tokens, names_first_key, schema_path, span, unquoted, Format, Line, Nos};
+use crate::lint;
 use crate::srlinux;
+use crate::tree::Tree;
 
 /// A problem with bytes `start..end` of a line.
 pub struct Diag {
@@ -24,12 +26,26 @@ pub struct Diag {
 pub fn document(nos: Nos, text: &str, root: Option<Node>) -> Vec<Diag> {
     let format = nos.format(text);
     if format == Format::Classic {
-        return classic::check(nos, text, &nos.version(text));
+        return classic(nos, text, &nos.version(text));
     }
     let found = structure(nos, text, format);
     let Some(root) = root.filter(|_| found.is_empty()) else { return found };
     let platform = nos.platform(text);
-    nos.parse(text, Some(root)).iter().filter_map(|line| check_line(nos, root, line, platform)).collect()
+    let found = nos.parse(text, Some(root)).iter().filter_map(|line| check_line(nos, root, line, platform)).collect();
+    with_warnings(found, &Tree::new(nos, text, Some(root)), text)
+}
+
+/// The problems of a document in the classic CLI, by the commands of a release.
+pub fn classic(nos: Nos, text: &str, version: &str) -> Vec<Diag> {
+    with_warnings(classic::check(nos, text, version), &Tree::new(nos, text, None), text)
+}
+
+/// Adds what is wrong with the document as a whole, but not where a line is wrong already.
+fn with_warnings(mut found: Vec<Diag>, tree: &Tree, text: &str) -> Vec<Diag> {
+    let told: HashSet<(usize, usize)> = found.iter().map(|diag| (diag.line, diag.start)).collect();
+    found.extend(lint::check(tree, text).into_iter().filter(|diag| !told.contains(&(diag.line, diag.start))));
+    found.sort_by_key(|diag| (diag.line, diag.start));
+    found
 }
 
 /// Lines of the other format, and braces that do not match.
