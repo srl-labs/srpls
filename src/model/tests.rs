@@ -246,7 +246,8 @@ fn types_are_up_to_date() {
     let head = "// What srpls answers to `srpls/model`. Made by `cargo test` in srpls: do not edit.\n\n";
     let text = head.to_owned() + &found.1.into_values().collect::<Vec<_>>().join("\n");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("bindings/model.ts");
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+    let written = std::fs::read_to_string(&path).map(|written| written.replace("\r\n", "\n"));
+    if written.ok().as_deref() != Some(text.as_str()) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, text).unwrap();
         panic!("{} was out of date and has been written again", path.display());
