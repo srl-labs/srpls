@@ -1,5 +1,5 @@
-//! The state of SR OS that belongs to a part of its configuration: the state tree has the
-//! shape of the configuration tree, under `/state` in place of `/configure`.
+//! The state that belongs to a part of the configuration. On SR OS the state tree has the shape of
+//! the configuration tree, under `/state` in place of `/configure`. On SR Linux they are one tree.
 
 use regex::Regex;
 use rustyang::{BaseType, Node, NodeKind, Type};
@@ -8,16 +8,17 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use crate::check::{lengths, names, ranges};
+use crate::lang::Nos;
 
 /// A step of a state path: its name, and then its keys in brackets, which may have slashes.
 static STEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/([^/\[]+)(?:\[[^\]]*\])*").unwrap());
 
-/// Follows the tokens of a config path (`configure`, the name of a list, the values of its
-/// keys) down the state tree as far as it goes. Gives the node it gets to, its path with the
+/// Follows the tokens of a config path (the name of a list, the values of its keys) down the state
+/// tree, which is at `top`, as far as it goes. Gives the node it gets to, its path with the
 /// values of the keys and with `*` for them, and how many tokens it took. `on_list` gets both
 /// paths at each list entry.
-fn resolve<'a>(state: Node<'a>, tokens: &[&str], mut on_list: impl FnMut(&str, &str)) -> (Node<'a>, String, String, usize) {
-    let (mut node, mut real, mut wild, mut i) = (state, "/state".to_owned(), "/state".to_owned(), 1);
+fn resolve<'a>(state: Node<'a>, top: &str, tokens: &[&str], mut on_list: impl FnMut(&str, &str)) -> (Node<'a>, String, String, usize) {
+    let (mut node, mut real, mut wild, mut i) = (state, top.to_owned(), top.to_owned(), 0);
     while i < tokens.len() {
         let name = tokens[i].strip_prefix('/').unwrap_or(tokens[i]);
         let Some(child) = node.child(name) else { break };
@@ -46,7 +47,7 @@ fn resolve<'a>(state: Node<'a>, tokens: &[&str], mut on_list: impl FnMut(&str, &
     (node, real, wild, i)
 }
 
-/// The leaves under a node, each as its path and the name of its type, sorted by name at each
+/// The state leaves under a node, each as its path and the name of its type, sorted by name at each
 /// level. A list has `*` for its keys, and the type of a leaf-list ends in `[]`.
 fn leaves(node: Node, prefix: &str, out: &mut Vec<(String, String)>) {
     let mut children: Vec<Node> = node.schema_children().collect();
@@ -57,6 +58,7 @@ fn leaves(node: Node, prefix: &str, out: &mut Vec<(String, String)>) {
         match child.kind() {
             // Choices and cases are not in the path of what is in them.
             NodeKind::Choice | NodeKind::Case => leaves(child, prefix, out),
+            NodeKind::Leaf | NodeKind::LeafList if child.is_config() => {}
             NodeKind::Leaf => out.push((path, type_name.to_owned())),
             NodeKind::LeafList => out.push((path, format!("{type_name}[]"))),
             NodeKind::List => leaves(child, &child.keys().fold(path, |path, key| format!("{path}[{}=*]", key.name())), out),
@@ -70,8 +72,14 @@ fn leaves(node: Node, prefix: &str, out: &mut Vec<(String, String)>) {
 /// `configure port 1/1/c1/1` has `/state/port[port-id=1/1/c1/1]/oper-state`. A list further
 /// down has `*` for its keys, and comes again for each of its entries that the config has under
 /// the object, which `below` are the paths of.
-pub fn paths(state: Node, tokens: &[&str], below: &[&[&str]]) -> Result<Value, String> {
-    let (node, real, wild, taken) = resolve(state, tokens, |_, _| {});
+pub fn paths(nos: Nos, root: Node, tokens: &[&str], below: &[&[&str]]) -> Result<Value, String> {
+    // The word `configure` stands for `/state`.
+    let (state, top, skip) = match nos {
+        Nos::Sros => (root.child("state").ok_or("no state model")?, "/state", 1),
+        Nos::Srlinux => (root, "", 0),
+    };
+    let (node, real, wild, taken) = resolve(state, top, tokens.get(skip..).unwrap_or_default(), |_, _| {});
+    let taken = taken + skip;
     if taken < tokens.len() {
         return Err(format!("/{} has no state", tokens[..=taken].join(" ")));
     }
@@ -81,7 +89,7 @@ pub fn paths(state: Node, tokens: &[&str], below: &[&[&str]]) -> Result<Value, S
     // Each list entry under the object, as the path its leaves have with `*`, and as it is.
     let (mut entries, mut seen) = (Vec::new(), HashSet::new());
     for path in below {
-        resolve(state, path, |entry, with_stars| {
+        resolve(state, top, path.get(skip..).unwrap_or_default(), |entry, with_stars| {
             if entry.len() > real.len() && seen.insert(entry.to_owned()) {
                 entries.push((format!("{real}{}", with_stars.get(wild.len()..).unwrap_or("")), entry.to_owned()));
             }
@@ -129,11 +137,8 @@ fn describe(ty: Type) -> Value {
 /// What a state path is: its description, and for a leaf its units, its defaults and its type.
 pub fn leaf(root: Node, path: &str) -> Result<Value, String> {
     let mut steps = STEP.captures_iter(path).map(|step| step.get(1).map_or("", |name| name.as_str()));
-    if steps.next() != Some("state") {
-        return Err(format!("{path} is not a state path"));
-    }
-    let state = root.child("state").ok_or("no state model")?;
-    let node = steps.try_fold(state, |node, name| node.child(name)).ok_or(format!("{path} is not in the state model"))?;
+    let first = steps.next().and_then(|name| root.child(name));
+    let node = first.and_then(|first| steps.try_fold(first, |node, name| node.child(name))).ok_or(format!("{path} is not in the state model"))?;
     let mut out = json!({});
     if !node.description().is_empty() {
         out["description"] = json!(node.description());
@@ -162,7 +167,7 @@ mod tests {
     #[test]
     fn a_config_path_has_its_state() {
         let Some(schema) = sros_state() else { return };
-        let state = schema.root().child("state").unwrap();
+        let root = schema.root();
         let wanted: [(&[&str], &str); 4] = [
             (&["configure", "port", "1/1/c1/1"], "/state/port[port-id=1/1/c1/1]/oper-state"),
             (&["configure", "router", "\"Base\"", "interface", "\"to-r2\""], "/state/router[router-name=Base]/interface[interface-name=to-r2]/oper-state"),
@@ -170,18 +175,18 @@ mod tests {
                 &["configure", "service", "vprn", "\"bng\"", "subscriber-interface", "\"sub-1\"", "group-interface", "\"grp-1\""],
                 "/state/service/vprn[service-name=bng]/subscriber-interface[interface-name=sub-1]/group-interface[group-interface-name=grp-1]/oper-state",
             ),
-            (&["/configure", "service", "vprn", "\"v1\"", "bgp", "neighbor", "\"10.0.0.1\""], "/state/service/vprn[service-name=v1]/bgp/neighbor[ip-address=10.0.0.1]/statistics/session-state"),
+            (&["configure", "service", "vprn", "\"v1\"", "bgp", "neighbor", "\"10.0.0.1\""], "/state/service/vprn[service-name=v1]/bgp/neighbor[ip-address=10.0.0.1]/statistics/session-state"),
         ];
         for (tokens, want) in wanted {
-            assert!(has(&paths(state, tokens, &[]).unwrap(), want), "{tokens:?} has no {want}");
+            assert!(has(&paths(Nos::Sros, root, tokens, &[]).unwrap(), want), "{tokens:?} has no {want}");
         }
-        let port = paths(state, &["configure", "port", "1/1/c1/1"], &[]).unwrap();
+        let port = paths(Nos::Sros, root, &["configure", "port", "1/1/c1/1"], &[]).unwrap();
         assert!(port.as_array().unwrap().contains(&json!({"path": "/state/port[port-id=1/1/c1/1]/oper-state", "type": "port-oper-state"})));
-        assert_eq!(paths(state, &["configure", "nope"], &[]), Err("/configure nope has no state".to_owned()));
+        assert_eq!(paths(Nos::Sros, root, &["configure", "nope"], &[]), Err("/configure nope has no state".to_owned()));
 
         // The keys of an entry are written `v1 k2 v2`, and some lists name the first one too.
         let mep = ["configure", "service", "vpls", "\"x\"", "sap", "1/1/c1/1:1", "eth-cfm", "mep", "md-admin-name", "\"d\"", "ma-admin-name", "\"a\"", "mep-id", "1"];
-        let first = paths(state, &mep, &[]).unwrap()[0]["path"].as_str().unwrap().to_owned();
+        let first = paths(Nos::Sros, root, &mep, &[]).unwrap()[0]["path"].as_str().unwrap().to_owned();
         assert!(first.starts_with("/state/service/vpls[service-name=x]/sap[sap-id=1/1/c1/1:1]/eth-cfm/mep[md-admin-name=d][ma-admin-name=a][mep-id=1]/"), "{first}");
     }
 
@@ -190,11 +195,11 @@ mod tests {
     #[test]
     fn the_entries_of_the_config_have_their_state() {
         let Some(schema) = sros_state() else { return };
-        let state = schema.root().child("state").unwrap();
+        let root = schema.root();
         let object = ["configure", "service", "vprn", "\"bng\"", "subscriber-interface", "\"sub-1\""];
         let group = |name: &'static str| object.iter().copied().chain(["group-interface", name]).collect::<Vec<_>>();
         let sap = group("\"grp-1\"").into_iter().chain(["sap", "1/1/c1/1:100.10"]).collect::<Vec<_>>();
-        let found = paths(state, &object, &[&group("\"grp-1\""), &sap, &group("\"grp-2\"")]).unwrap();
+        let found = paths(Nos::Sros, root, &object, &[&group("\"grp-1\""), &sap, &group("\"grp-2\"")]).unwrap();
         let sub = "/state/service/vprn[service-name=bng]/subscriber-interface[interface-name=sub-1]";
         for want in [
             "/group-interface[group-interface-name=*]/oper-state",
@@ -220,7 +225,7 @@ mod tests {
         assert!(bgp["description"].is_string() && bgp.get("type").is_none(), "{bgp}");
         assert_eq!(leaf(root, "/state/port[port-id=1/1/c1/1]/nope"), Err("/state/port[port-id=1/1/c1/1]/nope is not in the state model".to_owned()));
         for path in ["", "nope", "/port/oper-state"] {
-            assert_eq!(leaf(root, path), Err(format!("{path} is not a state path")));
+            assert_eq!(leaf(root, path), Err(format!("{path} is not in the state model")));
         }
     }
 }

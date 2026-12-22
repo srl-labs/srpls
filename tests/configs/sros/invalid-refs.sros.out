@@ -1,0 +1,12 @@
+tests/configs/sros/invalid-refs.sros.cfg:7:35: warning: No policy-options prefix-list "loopbacks" is configured
+tests/configs/sros/invalid-refs.sros.cfg:14:18: warning: No port "1/1/c1/1" is configured
+tests/configs/sros/invalid-refs.sros.cfg:19:24: warning: No router interface "to-p2" is configured
+tests/configs/sros/invalid-refs.sros.cfg:25:41: warning: No policy-options policy-statement "export-b" is configured
+tests/configs/sros/invalid-refs.sros.cfg:29:24: warning: No router bgp group "ibgp" is configured
+tests/configs/sros/invalid-refs.sros.cfg:31:13: warning: neighbor "10.0.0.2" has no group
+tests/configs/sros/invalid-refs.sros.cfg:36:9: warning: vprn "cust-a" has no customer
+tests/configs/sros/invalid-refs.sros.cfg:36:9: warning: vprn "cust-a" has no service-id
+tests/configs/sros/invalid-refs.sros.cfg:38:21: warning: No lag "lag-1" is configured
+tests/configs/sros/invalid-refs.sros.cfg:42:46: warning: No qos sap-ingress "gold" is configured
+tests/configs/sros/invalid-refs.sros.cfg:47:27: warning: No service sdp "10" is configured
+tests/configs/sros/invalid-refs.sros.cfg:53:23: warning: No service customer "7" is configured

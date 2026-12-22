@@ -27,6 +27,7 @@ pub const MODULE: &str = r#"module srl_nokia-test {
       key "index vlan";
       leaf index { type uint32; }
       leaf vlan { type uint16 { range "1..4094"; } }
+      leaf in-packets { config false; type uint64; }
     }
   }
 }"#;

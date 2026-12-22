@@ -154,7 +154,7 @@ pub fn span(line: &str, part: &str) -> Option<(usize, usize)> {
 }
 
 /// The line after the first of `lines` from `from` on that `closes` what runs over lines.
-fn past(lines: &[&str], from: usize, closes: impl Fn(&str) -> bool) -> usize {
+pub fn past(lines: &[&str], from: usize, closes: impl Fn(&str) -> bool) -> usize {
     let from = from.min(lines.len());
     lines[from..].iter().position(|line| closes(line)).map_or(lines.len(), |at| from + at + 1)
 }

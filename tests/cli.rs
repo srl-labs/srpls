@@ -15,7 +15,7 @@ fn the_version_is_printed_and_a_nos_is_required() {
         let said = srpls().arg(flag).output().unwrap();
         assert!(said.status.success() && said.stdout.strip_suffix(b"\n").is_some_and(|version| version.iter().all(|byte| !byte.is_ascii_whitespace())), "{flag}");
     }
-    for flags in [&["--help"][..], &["-h"], &["validate", "--help"]] {
+    for flags in [&["--help"][..], &["-h"], &["validate", "--help"], &["schema", "--help"]] {
         let said = srpls().args(flags).output().unwrap();
         assert!(said.status.success() && String::from_utf8_lossy(&said.stdout).contains("Usage: srpls"), "{flags:?}");
     }
